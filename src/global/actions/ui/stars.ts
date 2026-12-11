@@ -5,13 +5,16 @@ import { STARS_CURRENCY_CODE } from '../../../config';
 import { getCurrentTabId } from '../../../util/establishMultitabRole';
 import { addTabStateResetterAction } from '../../helpers/meta';
 import { getPrizeStarsTransactionFromGiveaway, getStarsTransactionFromGift } from '../../helpers/payments';
+import { getIsOnchainGiftLot } from '../../helpers/wallet';
 import { addActionHandler, setGlobal } from '../../index';
 import { clearStarPayment, openStarsTransactionModal } from '../../reducers';
 import { removeGiftAuction } from '../../reducers/gifts';
 import { updateTabState } from '../../reducers/tabs';
 import {
-  selectChatMessage, selectIsCurrentUserFrozen, selectShouldRemoveGiftAuction, selectStarsPayment, selectTabState,
+  selectChatMessage, selectGiftOnchainSaleStatus, selectIsCurrentUserFrozen, selectIsWalletGift,
+  selectShouldRemoveGiftAuction, selectStarsPayment, selectTabState, selectWalletAddress,
 } from '../../selectors';
+import { notifyWebAppInvoiceClosed } from '../api/payments';
 
 function buildShortSavedGift(gift: ApiStarGiftUnique, fromId?: string): ApiSavedStarGift {
   return {
@@ -31,10 +34,11 @@ addActionHandler('processOriginStarsPayment', (global, actions, payload): Action
     return undefined;
   }
 
-  actions.closeStarsBalanceModal({ tabId });
+  global = updateTabState(global, { starsBalanceModal: undefined }, tabId);
 
   if (status !== 'paid') {
-    return undefined;
+    if (originStarsPayment) notifyWebAppInvoiceClosed(actions, originStarsPayment, 'cancelled', tabId);
+    return global;
   }
 
   // Re-open previous payment modal
@@ -158,7 +162,13 @@ addActionHandler('openStarsBalanceModal', (global, actions, payload): ActionRetu
   }, tabId);
 });
 
-addTabStateResetterAction('closeStarsBalanceModal', 'starsBalanceModal');
+addActionHandler('closeStarsBalanceModal', (global, actions, payload): ActionReturnType => {
+  const { tabId = getCurrentTabId() } = payload || {};
+  const originStarsPayment = selectTabState(global, tabId).starsBalanceModal?.originStarsPayment;
+  if (originStarsPayment) notifyWebAppInvoiceClosed(actions, originStarsPayment, 'cancelled', tabId);
+
+  return updateTabState(global, { starsBalanceModal: undefined }, tabId);
+});
 
 addActionHandler('closeStarsPaymentModal', (global, actions, payload): ActionReturnType => {
   const { tabId = getCurrentTabId() } = payload || {};
@@ -168,6 +178,7 @@ addActionHandler('closeStarsPaymentModal', (global, actions, payload): ActionRet
   if (!status || status === 'pending') {
     status = 'cancelled';
   }
+  notifyWebAppInvoiceClosed(actions, starsPayment, status, tabId);
 
   return updateTabState(global, {
     starsPayment: {
@@ -211,7 +222,13 @@ addActionHandler('openStarsSubscriptionModal', (global, actions, payload): Actio
 
 addTabStateResetterAction('closeStarsSubscriptionModal', 'starsSubscriptionModal');
 
-addTabStateResetterAction('closeGiftModal', 'giftModal');
+addActionHandler('closeGiftModal', (global, actions, payload): ActionReturnType => {
+  const { tabId = getCurrentTabId() } = payload || {};
+
+  actions.resetResaleGifts({ tabId });
+
+  return updateTabState(global, { giftModal: undefined }, tabId);
+});
 
 addActionHandler('setGiftModalSelectedGift', (global, actions, payload): ActionReturnType => {
   const { gift, tabId = getCurrentTabId() } = payload;
@@ -296,12 +313,133 @@ addActionHandler('openGiftResalePriceComposerModal', (global, actions, payload):
     gift, peerId, tabId = getCurrentTabId(),
   } = payload;
 
+  // An on-chain sale follows the rules of the Android app
+  const uniqueGift = 'gift' in gift ? gift.gift : gift;
+  const onchainSaleStatus = selectGiftOnchainSaleStatus(global, uniqueGift);
+
+  if (onchainSaleStatus === 'disabled') {
+    actions.showNotification({ message: { key: 'ErrorStarGiftOnchainDisabled' }, tabId });
+    return undefined;
+  }
+
+  // Only a lot at a fixed price can change its price. A lot on Fragment must be removed from sale and listed again.
+  if (onchainSaleStatus && uniqueGift.type === 'starGiftUnique' && getIsOnchainGiftLot(uniqueGift)
+    && !uniqueGift.isFixedSale) {
+    actions.showNotification({ message: { key: 'GiftWalletChangePriceUnlist' }, tabId });
+    return undefined;
+  }
+
   return updateTabState(global, {
     giftResalePriceComposerModal: {
       peerId,
       gift,
     },
   }, tabId);
+});
+
+addActionHandler('unlistGift', (global, actions, payload): ActionReturnType => {
+  const { gift, tabId = getCurrentTabId() } = payload;
+
+  const savedGift = 'gift' in gift ? gift : undefined;
+  const uniqueGift = 'gift' in gift ? gift.gift : gift;
+  if (uniqueGift.type !== 'starGiftUnique') return;
+
+  // A lot of the on-chain market is removed from sale through the wallet
+  if (selectGiftOnchainSaleStatus(global, uniqueGift) === 'available') {
+    actions.openGiftWalletOperationModal({ gift: uniqueGift, operation: 'unlist', tabId });
+    return;
+  }
+
+  if (!savedGift?.inputGift) return;
+
+  actions.closeGiftInfoModal({ tabId });
+  actions.updateStarGiftPrice({
+    gift: savedGift.inputGift, price: { currency: STARS_CURRENCY_CODE, amount: 0, nanos: 0 }, tabId,
+  });
+  actions.showNotification({
+    icon: 'unlist-outline',
+    message: {
+      key: 'NotificationGiftIsUnlist',
+      variables: { gift: { key: 'GiftUnique', variables: { title: uniqueGift.title, number: uniqueGift.number } } },
+    },
+    tabId,
+  });
+});
+
+addActionHandler('openGiftWalletOperationModal', (global, actions, payload): ActionReturnType => {
+  const {
+    gift, operation, recipientId, price, message, shouldShowName, offerDuration, offerChatId, offerMessageId,
+    tabId = getCurrentTabId(),
+  } = payload;
+
+  global = updateTabState(global, {
+    giftWalletOperationModal: {
+      gift,
+      operation,
+      recipientId,
+      price,
+      message,
+      shouldShowName,
+      offerDuration,
+      offerChatId,
+      offerMessageId,
+      offerRandomId: operation === 'offer' ? crypto.getRandomValues(new BigInt64Array(1))[0] : undefined,
+    },
+  }, tabId);
+
+  // A transfer uses `walletTransfer`. Clear it, or an old result of the wallet's send form shows as the result of this
+  // transfer.
+  if (operation === 'transfer') {
+    global = updateTabState(global, { walletTransfer: undefined }, tabId);
+  }
+  setGlobal(global);
+
+  actions.loadGiftWalletOperation({ tabId });
+});
+
+addTabStateResetterAction('closeGiftWalletOperationModal', 'giftWalletOperationModal');
+
+// Only an error is cleared: a sale on its way keeps its status until the answer comes
+addActionHandler('clearGiftWalletSaleTransfer', (global, actions, payload): ActionReturnType => {
+  const { tabId = getCurrentTabId() } = payload || {};
+
+  const modal = selectTabState(global, tabId).giftWalletOperationModal;
+  if (modal?.saleTransfer?.status !== 'error') return undefined;
+
+  return updateTabState(global, { giftWalletOperationModal: { ...modal, saleTransfer: undefined } }, tabId);
+});
+
+addActionHandler('openGiftWalletEarningsPasswordStep', (global, actions, payload): ActionReturnType => {
+  const { tabId = getCurrentTabId() } = payload || {};
+
+  const modal = selectTabState(global, tabId).giftWalletOperationModal;
+  if (!modal) return undefined;
+
+  actions.loadPasswordInfo();
+
+  return updateTabState(global, {
+    giftWalletOperationModal: { ...modal, earningsWithdrawal: { status: 'password' } },
+  }, tabId);
+});
+
+addActionHandler('clearGiftWalletEarningsError', (global, actions, payload): ActionReturnType => {
+  const { tabId = getCurrentTabId() } = payload || {};
+
+  const modal = selectTabState(global, tabId).giftWalletOperationModal;
+  if (modal?.earningsWithdrawal?.status !== 'password') return undefined;
+
+  return updateTabState(global, {
+    giftWalletOperationModal: { ...modal, earningsWithdrawal: { status: 'password' } },
+  }, tabId);
+});
+
+addActionHandler('clearGiftWalletEarningsWithdrawal', (global, actions, payload): ActionReturnType => {
+  const { tabId = getCurrentTabId() } = payload || {};
+
+  const modal = selectTabState(global, tabId).giftWalletOperationModal;
+  if (!modal?.earningsWithdrawal) return undefined;
+
+  return updateTabState(global, { giftWalletOperationModal: { ...modal, earningsWithdrawal: undefined } }, tabId);
 });
 
 addActionHandler('openGiftInMarket', (global, actions, payload): ActionReturnType => {
@@ -354,6 +492,24 @@ addTabStateResetterAction('closeGiftInfoModal', 'giftInfoModal');
 addTabStateResetterAction('closeGiftInfoValueModal', 'giftInfoValueModal');
 
 addTabStateResetterAction('closeGiftResalePriceComposerModal', 'giftResalePriceComposerModal');
+
+addActionHandler('openGiftOnchainOfferModal', (global, actions, payload): ActionReturnType => {
+  const { gift, tabId = getCurrentTabId() } = payload;
+
+  return updateTabState(global, { giftOnchainOfferModal: { gift } }, tabId);
+});
+
+addTabStateResetterAction('closeGiftOnchainOfferModal', 'giftOnchainOfferModal');
+
+addActionHandler('openGiftOnchainOfferDeclineModal', (global, actions, payload): ActionReturnType => {
+  const {
+    messageId, gift, amount, tabId = getCurrentTabId(),
+  } = payload;
+
+  return updateTabState(global, { giftOnchainOfferDeclineModal: { messageId, gift, amount } }, tabId);
+});
+
+addTabStateResetterAction('closeGiftOnchainOfferDeclineModal', 'giftOnchainOfferDeclineModal');
 
 addTabStateResetterAction('closeGiftUpgradeModal', 'giftUpgradeModal');
 
@@ -547,6 +703,109 @@ addActionHandler('openGiftWithdrawModal', (global, actions, payload): ActionRetu
 
 addTabStateResetterAction('closeGiftWithdrawModal', 'giftWithdrawModal');
 
+addActionHandler('openGiftMoveToWalletModal', (global, actions, payload): ActionReturnType => {
+  const { gift, tabId = getCurrentTabId() } = payload;
+
+  // The dialog shows the address when there is one: without a wallet the server creates it during the move
+  if (!selectWalletAddress(global)) {
+    actions.loadWalletState();
+  }
+  actions.loadPasswordInfo();
+
+  return updateTabState(global, {
+    giftMoveToWalletModal: {
+      gift,
+    },
+  }, tabId);
+});
+
+addTabStateResetterAction('closeGiftMoveToWalletModal', 'giftMoveToWalletModal');
+
+addActionHandler('closeGiftMoveToWalletPasswordStep', (global, actions, payload): ActionReturnType => {
+  const { tabId = getCurrentTabId() } = payload || {};
+  const giftMoveToWalletModal = selectTabState(global, tabId).giftMoveToWalletModal;
+  if (!giftMoveToWalletModal) return undefined;
+
+  return updateTabState(global, {
+    giftMoveToWalletModal: {
+      ...giftMoveToWalletModal,
+      isPasswordStep: undefined,
+      errorKey: undefined,
+      passwordErrorKey: undefined,
+    },
+  }, tabId);
+});
+
+addActionHandler('clearGiftMoveToWalletError', (global, actions, payload): ActionReturnType => {
+  const { tabId = getCurrentTabId() } = payload || {};
+  const giftMoveToWalletModal = selectTabState(global, tabId).giftMoveToWalletModal;
+  if (!giftMoveToWalletModal) return undefined;
+
+  return updateTabState(global, {
+    giftMoveToWalletModal: {
+      ...giftMoveToWalletModal,
+      errorKey: undefined,
+      passwordErrorKey: undefined,
+    },
+  }, tabId);
+});
+
+addActionHandler('openGramWithdrawModal', (global, actions, payload): ActionReturnType => {
+  const { amount, tabId = getCurrentTabId() } = payload;
+
+  actions.loadPasswordInfo();
+
+  return updateTabState(global, {
+    gramWithdrawModal: {
+      amount,
+    },
+  }, tabId);
+});
+
+addTabStateResetterAction('closeGramWithdrawModal', 'gramWithdrawModal');
+
+addActionHandler('openGramWithdrawPasswordStep', (global, actions, payload): ActionReturnType => {
+  const { tabId = getCurrentTabId() } = payload || {};
+  const gramWithdrawModal = selectTabState(global, tabId).gramWithdrawModal;
+  if (!gramWithdrawModal) return undefined;
+
+  return updateTabState(global, {
+    gramWithdrawModal: {
+      ...gramWithdrawModal,
+      isPasswordStep: true,
+    },
+  }, tabId);
+});
+
+addActionHandler('closeGramWithdrawPasswordStep', (global, actions, payload): ActionReturnType => {
+  const { tabId = getCurrentTabId() } = payload || {};
+  const gramWithdrawModal = selectTabState(global, tabId).gramWithdrawModal;
+  if (!gramWithdrawModal) return undefined;
+
+  return updateTabState(global, {
+    gramWithdrawModal: {
+      ...gramWithdrawModal,
+      isPasswordStep: undefined,
+      errorKey: undefined,
+      passwordErrorKey: undefined,
+    },
+  }, tabId);
+});
+
+addActionHandler('clearGramWithdrawError', (global, actions, payload): ActionReturnType => {
+  const { tabId = getCurrentTabId() } = payload || {};
+  const gramWithdrawModal = selectTabState(global, tabId).gramWithdrawModal;
+  if (!gramWithdrawModal) return undefined;
+
+  return updateTabState(global, {
+    gramWithdrawModal: {
+      ...gramWithdrawModal,
+      errorKey: undefined,
+      passwordErrorKey: undefined,
+    },
+  }, tabId);
+});
+
 addActionHandler('openGiftStatusInfoModal', (global, actions, payload): ActionReturnType => {
   const { emojiStatus, tabId = getCurrentTabId() } = payload || {};
 
@@ -595,6 +854,12 @@ addActionHandler('openGiftTransferConfirmModal', (global, actions, payload): Act
   const {
     gift, recipientId, tabId = getCurrentTabId(),
   } = payload;
+
+  // A gift in the wallet goes to the recipient through the wallet, from every place that offers the transfer
+  if (gift.gift.type === 'starGiftUnique' && selectIsWalletGift(global, gift.gift)) {
+    actions.openGiftWalletOperationModal({ gift: gift.gift, operation: 'transfer', recipientId, tabId });
+    return undefined;
+  }
 
   return updateTabState(global, {
     giftTransferConfirmModal: {

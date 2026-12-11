@@ -6,6 +6,7 @@ import type {
   ApiInputRichMessage,
   ApiSticker,
 } from '../../../api/types';
+import type { Signal } from '../../../util/signals';
 import type { RichEditorDateClickTarget } from '../../../util/tiptap/extensions/date';
 import type { RichEditorMediaItem } from '../../../util/tiptap/richMedia';
 import type { RichEditorTooltipsConfig } from '../../common/tooltips/types';
@@ -25,11 +26,9 @@ export type RichEditorMediaEditHandler = (uploadId: string) => void;
 export type RichEditorRoot = {
   element: HTMLDivElement;
   sharedCanvasRef?: ElementRef<HTMLCanvasElement>;
-  sharedCanvasHqRef?: ElementRef<HTMLCanvasElement>;
   tooltips?: RichEditorTooltipsConfig;
   getIsRichInputExpanded: () => boolean;
   onReady: (source: HTMLElement) => void;
-  onUpdate: (isEmpty: boolean, source: HTMLElement) => void;
   onDateClick: (target: RichEditorDateClickTarget) => void;
   onMediaEdit: RichEditorMediaEditHandler;
   onMediaFiles: RichEditorMediaFilesHandler;
@@ -38,9 +37,13 @@ export type RichEditorRoot = {
 export type RichEditor = {
   editor?: Editor;
   isReady: boolean;
-  value: ApiInputRichMessage;
-  canUndo: boolean;
-  canRedo: boolean;
+  // Value as last edited or set; notifies after the editor document, undo state and edit flag are updated.
+  // `getValue` builds a new object from the document instead.
+  getCurrentValue: Signal<ApiInputRichMessage>;
+  getCanUndo: Signal<boolean>;
+  getCanRedo: Signal<boolean>;
+  // Whether the current value comes from user input rather than `setValue` or `replaceValue`
+  getIsValueEdited: () => boolean;
   deleteCharacterBeforeSelection: NoneToVoidFunction;
   focus: NoneToVoidFunction;
   getAsFormatted: () => ApiFormattedText | undefined;

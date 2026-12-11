@@ -3,7 +3,7 @@ import { getActions } from '../../../../global';
 
 import { SettingsScreens } from '../../../../types';
 
-import { LOCAL_TGS_URLS } from '../../../common/helpers/animatedAssets';
+import { LOCAL_TGS_PREVIEW_URLS, LOCAL_TGS_URLS } from '../../../common/helpers/animatedAssets';
 import renderText from '../../../common/helpers/renderText';
 
 import useHistoryBack from '../../../../hooks/useHistoryBack';
@@ -11,9 +11,7 @@ import useLang from '../../../../hooks/useLang';
 
 import AnimatedIconWithPreview from '../../../common/AnimatedIconWithPreview';
 import Island from '../../../gili/layout/Island';
-import ListItem from '../../../ui/ListItem';
-
-import lockPreviewUrl from '../../../../assets/lock.png';
+import Row, { RowDividerInset, RowIcon } from '../../../gili/layout/Row';
 
 type OwnProps = {
   isActive?: boolean;
@@ -36,7 +34,7 @@ const SettingsTwoFaEnabled = ({
       <div className="settings-content-header no-border">
         <AnimatedIconWithPreview
           tgsUrl={LOCAL_TGS_URLS.Lock}
-          previewUrl={lockPreviewUrl}
+          previewUrl={LOCAL_TGS_PREVIEW_URLS.Lock}
           size={160}
           className="settings-content-icon"
         />
@@ -47,27 +45,24 @@ const SettingsTwoFaEnabled = ({
       </div>
 
       <Island>
-        <ListItem
-          icon="edit"
-
+        <Row
+          before={<RowIcon name="edit" />}
+          title={lang('ChangePassword')}
+          dividerInset={RowDividerInset.IconRegular}
           onClick={() => openSettingsScreen({ screen: SettingsScreens.TwoFaChangePasswordCurrent })}
-        >
-          {lang('ChangePassword')}
-        </ListItem>
-        <ListItem
-          icon="lock-crossed"
-
+        />
+        <Row
+          before={<RowIcon name="lock-crossed" />}
+          title={lang('TurnPasswordOff')}
+          dividerInset={RowDividerInset.IconRegular}
           onClick={() => openSettingsScreen({ screen: SettingsScreens.TwoFaTurnOff })}
-        >
-          {lang('TurnPasswordOff')}
-        </ListItem>
-        <ListItem
-          icon="email"
-
+        />
+        <Row
+          before={<RowIcon name="email" />}
+          title={lang('SetRecoveryEmail')}
+          dividerInset={RowDividerInset.IconRegular}
           onClick={() => openSettingsScreen({ screen: SettingsScreens.TwoFaRecoveryEmailCurrentPassword })}
-        >
-          {lang('SetRecoveryEmail')}
-        </ListItem>
+        />
       </Island>
     </div>
   );

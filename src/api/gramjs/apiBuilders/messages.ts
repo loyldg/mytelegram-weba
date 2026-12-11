@@ -1,6 +1,7 @@
 import { Api as GramJs } from '../../../lib/gramjs';
 
 import type {
+  ApiAiComposeStyle,
   ApiAttachment,
   ApiAudio,
   ApiBaseThreadInfo,
@@ -29,6 +30,7 @@ import type {
   ApiPreparedInlineMessage,
   ApiQuickReply,
   ApiReplyInfo,
+  ApiSavedAiComposeTone,
   ApiSearchPostsFlood,
   ApiSponsoredMessage,
   ApiSticker,
@@ -77,12 +79,14 @@ import {
   buildApiPhoto,
 } from './common';
 import { type OmitVirtualFields } from './helpers';
+import { buildApiRichText } from './instantView';
 import { buildApiMessageAction } from './messageActions';
 import {
   buildApiRichMessage,
   buildMessageContent,
   buildMessageMediaContent,
   buildMessageTextContent,
+  buildWebPageFromMedia,
 } from './messageContent';
 import { buildApiRestrictionReasons } from './misc';
 import { buildApiPeerColor, buildApiPeerId, getApiChatIdFromMtpPeer } from './peers';
@@ -257,7 +261,7 @@ export function buildApiMessageWithChatId(
 
   const isEdited = Boolean(mtpMessage.editDate) && !mtpMessage.editHide;
   const {
-    inlineButtons, keyboardButtons, keyboardPlaceholder, isKeyboardSingleUse, isKeyboardSelective,
+    inlineButtons, keyboardButtons, keyboardPlaceholder, isKeyboardSingleUse, isKeyboardSelective, isKeyboardFullHeight,
   } = buildReplyButtons(mtpMessage.replyMarkup) || {};
   const { mediaUnread: isMediaUnread, postAuthor } = mtpMessage;
   const groupedId = mtpMessage.groupedId !== undefined ? String(mtpMessage.groupedId) : undefined;
@@ -313,7 +317,7 @@ export function buildApiMessageWithChatId(
     }),
     inlineButtons,
     ...(keyboardButtons && {
-      keyboardButtons, keyboardPlaceholder, isKeyboardSingleUse, isKeyboardSelective,
+      keyboardButtons, keyboardPlaceholder, isKeyboardSingleUse, isKeyboardSelective, isKeyboardFullHeight,
     }),
     ...(shouldHideKeyboardButtons && { shouldHideKeyboardButtons, isHideKeyboardSelective }),
     ...(mtpMessage.viaBotId && { viaBotId: buildApiPeerId(mtpMessage.viaBotId, 'user') }),
@@ -337,6 +341,43 @@ export function buildApiMessageWithChatId(
   };
 }
 
+function buildApiSavedAiComposeTone(tone?: GramJs.TypeInputAiComposeTone): ApiSavedAiComposeTone | undefined {
+  if (tone instanceof GramJs.InputAiComposeToneDefault) {
+    return tone.tone ? { type: 'default', tone: tone.tone } : undefined;
+  }
+
+  if (tone instanceof GramJs.InputAiComposeToneID) {
+    return { type: 'id', id: tone.id.toString(), accessHash: tone.accessHash.toString() };
+  }
+
+  if (tone instanceof GramJs.InputAiComposeToneSlug) {
+    return { type: 'slug', slug: tone.slug };
+  }
+
+  return undefined;
+}
+
+export function buildApiAiComposeStyle(draft?: GramJs.TypeDraftMessage): ApiAiComposeStyle | undefined {
+  const aiStyle = draft?.aiStyle;
+  if (!aiStyle) return undefined;
+
+  if (aiStyle.tone instanceof GramJs.InputAiComposeToneSingleUse) return undefined;
+
+  const tone = buildApiSavedAiComposeTone(aiStyle.tone);
+  const translateToLang = aiStyle.toLang || undefined;
+  const isEmojify = aiStyle.emojify || undefined;
+  const shouldProofread = aiStyle.proofread || undefined;
+
+  if (!tone && !translateToLang && !isEmojify && !shouldProofread) return undefined;
+
+  return {
+    tone,
+    translateToLang,
+    isEmojify,
+    shouldProofread,
+  };
+}
+
 export function buildMessageDraft(draft: GramJs.TypeDraftMessage): ApiDraft | undefined {
   if (draft instanceof GramJs.DraftMessageEmpty) {
     return undefined;
@@ -353,7 +394,10 @@ export function buildMessageDraft(draft: GramJs.TypeDraftMessage): ApiDraft | un
     replyToPeerId: replyTo.replyToPeerId && getApiChatIdFromMtpPeer(replyTo.replyToPeerId),
     monoforumPeerId: replyTo.monoforumPeerId && getApiChatIdFromMtpPeer(replyTo.monoforumPeerId),
     quoteText: replyTo.quoteText ? buildMessageTextContent(replyTo.quoteText, replyTo.quoteEntities) : undefined,
+    quoteRich: replyTo.quoteRich?.map((text) => buildApiRichText(text, { photosById: {}, documentsById: {} })),
     quoteOffset: replyTo.quoteOffset,
+    todoItemId: replyTo.todoItemId,
+    pollOption: replyTo.pollOption && serializeBytes(replyTo.pollOption),
   } satisfies ApiInputMessageReplyInfo : undefined;
 
   const suggestedPostInfo = suggestedPost instanceof GramJs.SuggestedPost ? {
@@ -429,8 +473,11 @@ function buildApiReplyInfo(
       quote,
       quoteText,
       quoteEntities,
+      quoteRich,
       quoteOffset,
       replyToEphemeral,
+      todoItemId,
+      pollOption,
     } = replyHeader;
 
     if (replyToEphemeral) {
@@ -440,6 +487,13 @@ function buildApiReplyInfo(
       };
     }
 
+    const replyWebPage = replyMedia && buildWebPageFromMedia(replyMedia);
+    const serializedPollOption = pollOption && serializeBytes(pollOption);
+    const replyPollAnswer = serializedPollOption !== undefined && replyMedia instanceof GramJs.MessageMediaPoll
+      ? replyMedia.poll.answers.find((answer) => (
+        answer instanceof GramJs.PollAnswer && serializeBytes(answer.option) === serializedPollOption
+      )) : undefined;
+
     return {
       type: 'message',
       replyToMsgId,
@@ -448,8 +502,13 @@ function buildApiReplyInfo(
       replyFrom: replyFrom && buildApiMessageForwardInfo(replyFrom),
       replyToPeerId: replyToPeerId && getApiChatIdFromMtpPeer(replyToPeerId),
       replyMedia: replyMedia && buildMessageMediaContent(replyMedia, context),
+      replyWebPage: replyWebPage?.webpageType === 'full' ? replyWebPage : undefined,
       isQuote: quote,
+      todoItemId,
+      pollOption: serializedPollOption,
+      replyOptionText: replyPollAnswer && buildApiFormattedText(replyPollAnswer.text),
       quoteText: quoteText ? buildMessageTextContent(quoteText, quoteEntities) : undefined,
+      quoteRich: quoteRich?.map((text) => buildApiRichText(text, { photosById: {}, documentsById: {} })),
       quoteOffset,
     };
   }
@@ -670,6 +729,14 @@ export function buildLocalForwardedMessage({
   const updatedContent = {
     ...content,
     text: !shouldHideText ? textWithTimestamps : undefined,
+    // A forward is a copy: no queries and no chat state, its shared state and widget id stay (tgw-format.md)
+    widget: content.widget ? {
+      ...content.widget,
+      isCopy: true as const,
+      canQuery: undefined,
+      canBackgroundQuery: undefined,
+      chatData: undefined,
+    } : undefined,
   };
 
   // TODO Prepare reply info between forwarded messages locally, to prevent height jumps
@@ -753,9 +820,12 @@ function buildReplyInfo(inputInfo: ApiInputReplyInfo, isForum?: boolean): ApiRep
     replyToTopId: inputInfo.replyToTopId,
     replyToPeerId: inputInfo.replyToPeerId,
     quoteText: inputInfo.quoteText,
+    quoteRich: inputInfo.quoteRich,
     quoteOffset: inputInfo.quoteOffset,
+    todoItemId: inputInfo.todoItemId,
+    pollOption: inputInfo.pollOption,
     isForumTopic: isForum && inputInfo.replyToTopId ? true : undefined,
-    ...(Boolean(inputInfo.quoteText) && { isQuote: true }),
+    isQuote: inputInfo.quoteText || inputInfo.quoteRich?.length ? true : undefined,
   };
 }
 

@@ -1,3 +1,11 @@
+@use "../../styles/mixins";
+
+.MenuPortal {
+  position: absolute;
+  inset: 0;
+  height: 0;
+}
+
 .Menu {
   &.fluid .bubble {
     width: auto;
@@ -17,6 +25,11 @@
     --offset-y: calc(100% + 0.5rem);
     --offset-x: 0;
     --animation-start-scale: 0.85;
+    // Rows lie on the menu glass, so hover and pressed fills are translucent
+    @include mixins.with-glass {
+      --color-chat-hover: var(--color-interactive-element-hover);
+      --color-item-active: var(--color-interactive-element-active);
+    }
 
     position: absolute;
     z-index: var(--z-menu-bubble);
@@ -34,12 +47,11 @@
     color: var(--color-text);
     list-style: none;
 
-    background-color: var(--color-background);
-    box-shadow: 0 0.25rem 0.5rem 0.125rem var(--color-default-shadow);
-
     transition: opacity 150ms cubic-bezier(0.2, 0, 0.2, 1), transform 150ms cubic-bezier(0.2, 0, 0.2, 1) !important;
 
     corner-shape: squircle;
+
+    @include mixins.glass-menu;
 
     &.open {
       transform: scale(1);
@@ -79,8 +91,18 @@
       right: var(--offset-x);
     }
 
+    &.center {
+      left: 50%;
+      translate: -50%;
+    }
+
     &.with-footer {
       padding-bottom: 0;
+    }
+
+    @media (display-mode: picture-in-picture) {
+      overflow-y: auto;
+      max-height: calc(100dvh - 2rem);
     }
   }
 
@@ -96,27 +118,26 @@
     color: var(--color-text-secondary);
     text-align: center;
 
-    background: var(--color-chat-hover);
+    @include mixins.without-glass {
+      background: var(--color-chat-hover);
+    }
+  }
+
+  // Without glass only compact menus are translucent, also when nested in other menus
+  &:where(:not(.compact)) > .bubble {
+    @include mixins.without-glass {
+      background: var(--color-background);
+      backdrop-filter: none;
+    }
   }
 
   &.compact {
     .bubble {
       padding: 0.25rem 0;
-      background: var(--color-background-compact-menu);
-      backdrop-filter: blur(10px);
-
-      body.no-menu-blur & {
-        background: var(--color-background);
-        backdrop-filter: none;
-      }
     }
 
     .footer {
       background: none;
-    }
-
-    &.no-blur .bubble {
-      background: var(--color-background);
     }
   }
 
@@ -128,6 +149,10 @@
   &.in-portal {
     position: absolute;
     z-index: var(--z-portal-menu);
+
+    .backdrop {
+      inset: 0;
+    }
   }
 }
 

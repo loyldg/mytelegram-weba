@@ -73,7 +73,7 @@ addActionHandler('loadFullUser', async (global, actions, payload): Promise<void>
   global = addUserStatuses(global, result.userStatusesById);
 
   setGlobal(global);
-  if (withPhotos || (profilePhotos?.count && hasChangedPhoto)) {
+  if (withPhotos || (profilePhotos && hasChangedPhoto)) {
     actions.loadMoreProfilePhotos({ peerId: userId, shouldInvalidateCache: true });
   }
 });
@@ -433,8 +433,8 @@ addActionHandler('loadMoreProfilePhotos', async (global, actions, payload): Prom
   const peerFullInfo = userFullInfo || chatFullInfo;
   if (!peerFullInfo) return;
 
-  const offset = profilePhotos?.nextOffset;
-  const limit = !offset || isPreload || shouldInvalidateCache ? PROFILE_PHOTOS_FIRST_LOAD_LIMIT : undefined;
+  const offset = shouldInvalidateCache ? undefined : profilePhotos?.nextOffset;
+  const limit = !offset || isPreload ? PROFILE_PHOTOS_FIRST_LOAD_LIMIT : undefined;
 
   const result = await callApi('fetchProfilePhotos', {
     peer,
@@ -495,8 +495,29 @@ addActionHandler('reportSpam', async (global, actions, payload): Promise<void> =
     return;
   }
 
+  const settings = selectUserFullInfo(global, chatId)?.settings;
+  if (settings) {
+    if (!settings.canReportSpam) return;
+
+    global = updateUserFullInfo(global, chatId, {
+      settings: {
+        ...settings,
+        canReportSpam: false,
+        canAddContact: false,
+        canBlockContact: false,
+        isAutoArchived: false,
+        botInviterId: undefined,
+        botOwnerId: undefined,
+      },
+    });
+    setGlobal(global);
+  }
+
   const result = await callApi('reportSpam', peer);
-  if (!result) return;
+  if (!result) {
+    if (settings) actions.loadPeerSettings({ peerId: chatId });
+    return;
+  }
 
   actions.showNotification({
     message: {
@@ -566,10 +587,11 @@ addActionHandler('setEmojiStatus', async (global, actions, payload): Promise<voi
 });
 
 addActionHandler('saveCloseFriends', async (global, actions, payload): Promise<void> => {
-  const { userIds } = payload;
+  const { userIds, onSuccess, onError } = payload;
 
   const result = await callApi('saveCloseFriends', userIds);
   if (!result) {
+    onError?.();
     return;
   }
 
@@ -588,6 +610,7 @@ addActionHandler('saveCloseFriends', async (global, actions, payload): Promise<v
     });
   });
   setGlobal(global);
+  onSuccess?.();
 });
 
 addActionHandler('openSuggestedStatusModal', async (global, actions, payload): Promise<void> => {

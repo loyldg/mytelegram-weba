@@ -9,13 +9,14 @@ import type { LangFn } from '../../../util/localization';
 
 import { requestMeasure, requestMutation } from '../../../lib/fasterdom/fasterdom';
 import { getPeerFullTitle } from '../../../global/helpers/peers';
-import { getWalletGiftMoveKey, getWalletPeerId } from '../../../global/helpers/wallet';
+import { formatWalletProviderName, getWalletGiftMoveKey, getWalletPeerId } from '../../../global/helpers/wallet';
 import { selectPeer } from '../../../global/selectors';
 import buildClassName from '../../../util/buildClassName';
 import { formatDateTime, secondsToDate } from '../../../util/localization/dateFormat';
 import { shortenAddress } from '../../../util/tonAddress';
 import renderText from '../../common/helpers/renderText';
 import { sampleFrames, SETTLE_EASING } from './helpers/motion';
+import { getWalletOnchainGiftActionKey, getWalletOnchainGiftActionText } from './helpers/onchainGiftActions';
 import { ROW_DIAMOND_SIZE } from './helpers/sendFlight';
 
 import useSelector from '../../../hooks/data/useSelector';
@@ -28,7 +29,6 @@ import Avatar from '../../common/Avatar';
 import GramIcon from '../../common/icons/GramIcon';
 import Icon from '../../common/icons/Icon';
 import ExpandableTonAmount from './ExpandableTonAmount';
-import { getOnrampProviderIcon } from './WalletBuyScreen';
 import WalletCollectibleImage from './WalletCollectibleImage';
 import WalletPendingClock from './WalletPendingClock';
 import WalletRowOverlay from './WalletRowOverlay';
@@ -44,6 +44,11 @@ type OwnProps = {
 };
 
 const AVATAR_SIZE = 42;
+// A row shows more characters of an address than other places, as in the iOS app. In a row, a user can take a similar
+// address for a known one.
+const ADDRESS_EDGE_LENGTH = 6;
+// The @walt bot reports itself as `wallet` or `walt`
+const WALT_PROVIDER_NAMES = new Set(['walt', 'wallet']);
 const EXPAND_DURATION = 520;
 const APPEAR_DURATION = 560;
 const IMPACT_DURATION = 1200;
@@ -67,7 +72,7 @@ const WalletTransactionItem = ({
   transaction, className, onClick,
 }: OwnProps) => {
   const {
-    isIncoming, peer, amount, comment, isPending, isFailed, timestamp, collectible,
+    isIncoming, peer, amount, isPending, isFailed, timestamp, collectible,
   } = transaction;
 
   const lang = useLang();
@@ -115,10 +120,14 @@ const WalletTransactionItem = ({
     });
   });
 
-  const onrampIcon = peer.type === 'onramp' ? getOnrampProviderIcon(peer.providerName).icon : undefined;
+  const onrampIcon = peer.type !== 'onramp' ? undefined : isWaltProvider(peer.providerName) ? 'walt' : 'card-alt';
   const title = getTitle(lang, peer, counterparty);
-  const description = comment
-    || (peer.type === 'onramp' ? capitalizeName(peer.providerName) : lang(getDescriptionKey(transaction)));
+  // A market action without a price has only its title, as in the Android app. The gift does not move, so the
+  // description of a collectible transfer does not fit.
+  const description = peer.type === 'onchainGift' ? getWalletOnchainGiftActionText(lang, peer.action, amount)
+    : peer.type === 'onramp' ? formatWalletProviderName(peer.providerName) : lang(getDescriptionKey(transaction));
+  // A sale moves Grams, while the gift itself stays with its owner or goes to the buyer
+  const isCollectibleMove = Boolean(collectible) && peer.type !== 'onchainGift';
   const status = isPending ? lang('WalletTransactionSending') : isFailed ? lang('WalletTransactionFailed') : undefined;
 
   const handleClick = useLastCallback(() => {
@@ -163,7 +172,7 @@ const WalletTransactionItem = ({
       </div>
       <div className={styles.info}>
         <h3 className={styles.title}>{renderText(title)}</h3>
-        <p className={styles.description}>{renderText(description)}</p>
+        {description && <p className={styles.description}>{renderText(description)}</p>}
         {collectible && (
           <div className={styles.collectible}>
             <WalletCollectibleImage collectible={collectible} className={styles.collectibleImage} />
@@ -185,11 +194,11 @@ const WalletTransactionItem = ({
         <span
           className={buildClassName(
             styles.amount,
-            isPending && !collectible && styles.amountPending,
+            isPending && !isCollectibleMove && styles.amountPending,
             isIncoming ? styles.positive : styles.negative,
           )}
         >
-          {collectible ? (
+          {isCollectibleMove ? (
             <>
               {lang(isIncoming ? 'WalletCollectibleItemIn' : 'WalletCollectibleItemOut')}
               <Icon name="gift" className={styles.collectibleIcon} />
@@ -232,15 +241,15 @@ function getTitle(lang: LangFn, peer: ApiWalletTransactionPeer, counterparty?: A
 
   switch (peer.type) {
     case 'onramp':
-      return lang(getOnrampProviderIcon(peer.providerName).icon === 'walt'
-        ? 'WalletTransactionTopUpCrypto'
-        : 'WalletTransactionTopUp');
+      return lang(isWaltProvider(peer.providerName) ? 'WalletTransactionTopUpCrypto' : 'WalletTransactionTopUp');
     case 'telegramGift':
       return lang('Telegram');
+    case 'onchainGift':
+      return lang(getWalletOnchainGiftActionKey(peer.action));
     case 'unsupported':
       return lang('WalletTransactionUnsupportedPeer');
     default:
-      return peer.domain || shortenAddress(peer.address);
+      return peer.domain || shortenAddress(peer.address, ADDRESS_EDGE_LENGTH);
   }
 }
 
@@ -257,9 +266,8 @@ function getCollectibleTypeKey(type: ApiWalletCollectible['type']): RegularLangK
   }
 }
 
-// The provider arrives in lower case
-function capitalizeName(name: string) {
-  return name.charAt(0).toUpperCase() + name.slice(1);
+function isWaltProvider(providerName: string) {
+  return WALT_PROVIDER_NAMES.has(providerName.toLowerCase());
 }
 
 function getDescriptionKey(transaction: ApiWalletTransaction): RegularLangKey {

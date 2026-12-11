@@ -15,9 +15,13 @@ import {
   getMessageContent,
   getMessageInvoice,
   getMessageTextWithFallback,
+  isChatBasicGroup,
   isChatChannel,
+  isChatSuperGroup,
+  isDeletedUser,
 } from '../../../global/helpers';
 import { getPeerTitle } from '../../../global/helpers/peers';
+import { getPinnedMediaLabel } from '../../../global/helpers/preview/messagePreview';
 import { getMessageReplyInfo } from '../../../global/helpers/replies';
 import {
   selectChat,
@@ -26,24 +30,25 @@ import {
   selectPeer,
   selectSender,
   selectTopic,
+  selectUser,
   selectWalletCurrency,
   selectWalletCurrencyRate,
 } from '../../../global/selectors';
 import { selectThreadIdFromMessage } from '../../../global/selectors/threads';
 import { ensureProtocol } from '../../../util/browser/url';
 import { formatCountdown, formatShortDuration } from '../../../util/dates/duration';
-import { formatCurrency, formatTonFromNanos, formatTonInFiat } from '../../../util/formatCurrency';
+import { formatCurrency, formatTonInFiat } from '../../../util/formatCurrency';
 import { formatCalendarDate, formatDateTime, secondsToDate } from '../../../util/localization/dateFormat';
 import {
-  formatCurrencyAmountAsText, formatStarsAsText, formatTonAsIcon, formatTonAsText,
+  formatCurrencyAmountAsText, formatStarsAsText, formatTonAsIcon, formatTonAsText, formatTonTextFromNanos,
 } from '../../../util/localization/format';
 import { conjuctionWithNodes } from '../../../util/localization/utils';
 import { getServerTime } from '../../../util/serverTime';
+import { getStarGiftOnchainOfferStatus } from '../../common/helpers/gifts';
 import renderText from '../../common/helpers/renderText';
 import { renderTextWithEntities } from '../../common/helpers/renderTextWithEntities';
 import {
   getCallMessageKey,
-  getPinnedMediaValue,
   renderMessageLink,
   renderPeerLink,
   renderTopicLink,
@@ -113,6 +118,7 @@ const ActionMessageText = ({
     const isSavedMessages = chatId === currentUserId;
 
     const isChannel = chat && isChatChannel(chat);
+    const isSenderSelf = sender ? sender.id === currentUserId : isOutgoing;
     const senderTitle = sender && getPeerTitle(lang, sender);
     const chatTitle = chat && getPeerTitle(lang, chat);
 
@@ -143,7 +149,7 @@ const ActionMessageText = ({
             );
           }
 
-          const mediaValue = getPinnedMediaValue(lang, replyMessage);
+          const mediaValue = getPinnedMediaLabel(lang, replyMessage);
           if (mediaValue) {
             const messageLink = renderMessageLink(replyMessage, mediaValue, asPreview);
             return translateWithYou(
@@ -219,6 +225,35 @@ const ActionMessageText = ({
       case 'chatEditPhoto':
         return isChannel ? lang('ActionChangedPhotoChannel')
           : translateWithYou(lang, 'ActionChangedPhoto', isOutgoing, { from: senderLink });
+
+      case 'setChatTheme': {
+        const themeName = action.gift
+          ? lang('GiftUnique', { title: action.gift.title, number: lang.number(action.gift.number) })
+          : action.emoticon;
+        if (!themeName) {
+          return isChannel ? lang('ActionDisabledThemeChannel')
+            : translateWithYou(lang, 'ActionDisabledTheme', isSenderSelf, { from: senderLink });
+        }
+        const theme = renderStrong(renderText(themeName));
+        return isChannel ? lang('ActionChangedThemeChannel', { theme }, { withNodes: true })
+          : translateWithYou(lang, 'ActionChangedTheme', isSenderSelf, { from: senderLink, theme });
+      }
+
+      case 'setChatWallpaper': {
+        if (action.isSame) {
+          return translateWithYou(lang, 'ActionSetSameWallpaper', isSenderSelf, { from: senderLink });
+        }
+        if (isSenderSelf && action.isForBoth) {
+          return lang('ActionChangedWallpaperBothYou', {
+            peer: renderStrong(chatTitle || userFallbackText),
+          }, { withNodes: true });
+        }
+        if (isChannel) return lang('ActionChangedWallpaperChannel');
+        if (chat && (isChatBasicGroup(chat) || isChatSuperGroup(chat))) {
+          return lang(isSenderSelf ? 'ActionChangedWallpaperGroupYou' : 'ActionChangedWallpaperGroup');
+        }
+        return translateWithYou(lang, 'ActionChangedWallpaper', isSenderSelf, { from: senderLink });
+      }
 
       case 'chatCreate': {
         const { title } = action;
@@ -433,6 +468,14 @@ const ActionMessageText = ({
         return translateWithYou(lang, 'ActionManagedBotCreated', isOutgoing, { from: senderLink, bot: botLink });
       }
 
+      case 'botInvite': {
+        const inviter = selectUser(global, action.inviterId);
+        if (!inviter || isDeletedUser(inviter)) return lang('ActionBotInviteUnknown');
+
+        const inviterLink = renderPeerLink(inviter.id, getPeerTitle(lang, inviter) || userFallbackText, asPreview);
+        return lang('ActionBotInvite', { user: inviterLink }, { withNodes: true });
+      }
+
       case 'botAllowed': {
         const {
           app, domain, isAttachMenu, isFromRequest,
@@ -492,12 +535,7 @@ const ActionMessageText = ({
         return lang('WalletConnectRequest');
 
       case 'gramTransfer': {
-        const formattedAmount = formatTonFromNanos(action.amount);
-        const [whole, fraction] = formattedAmount.split('.');
-        const groupedAmount = fraction ? `${lang.number(Number(whole))}.${fraction}` : lang.number(Number(whole));
-        const amount = renderStrong(
-          lang('GramAmountText', { amount: groupedAmount }, { pluralValue: Number(formattedAmount) }),
-        );
+        const amount = renderStrong(formatTonTextFromNanos(lang, action.amount));
         const fiat = formatTonInFiat(action.amount, tonUsdRate, walletCurrency!, walletCurrencyRate, lang.code);
         const worth = fiat ? `${NBSP}${lang('ActionGramTransferWorth', { fiat })}` : '';
 
@@ -703,7 +741,7 @@ const ActionMessageText = ({
       case 'starGiftUnique': {
         const {
           isTransferred, isUpgrade, savedId, peerId, fromId, resaleAmount, gift, transferStars, isPrepaidUpgrade,
-          isFromOffer,
+          isFromOffer, isAssigned,
         } = action;
 
         const isToChannel = Boolean(peerId && savedId);
@@ -717,7 +755,9 @@ const ActionMessageText = ({
           || (isToChannel ? channelFallbackText : userFallbackText);
         const toLink = renderPeerLink(toPeer?.id, toTitle, asPreview);
 
-        if (isFromOffer && resaleAmount) {
+        // The card of an on-chain purchase comes to the Saved Messages of the buyer. There, a purchase by an offer shows
+        // as a usual purchase.
+        if (isFromOffer && resaleAmount && !isSavedMessages) {
           const giftName = lang('GiftUnique', { title: gift.title, number: gift.number });
           const amountText = formatCurrencyAmountAsText(lang, resaleAmount);
 
@@ -748,6 +788,12 @@ const ActionMessageText = ({
 
         if (resaleAmount && !transferStars) {
           const amountText = formatCurrencyAmountAsText(lang, resaleAmount);
+
+          if (isAssigned && !isSavedMessages && !isToChannel) {
+            return lang(isOutgoing ? 'ActionStarGiftSent' : 'ActionStarGiftReceived', {
+              user: fromLink, cost: asPreview ? amountText : renderStrong(amountText),
+            }, { withNodes: true });
+          }
 
           return lang(
             isOutgoing
@@ -784,6 +830,14 @@ const ActionMessageText = ({
               lang, 'ActionStarGiftTransferredChannel', isYou, { user: fromLink, channel: channelLink },
             );
           }
+        }
+
+        // A card without a price is not a purchase. It only links the gift to the profile, for example after a price
+        // change. The Android app shows the same text.
+        if (isAssigned && !isUpgrade && !resaleAmount) {
+          return lang('ActionStarGiftAssignedSelf', {
+            gift: lang('GiftUnique', { title: gift.title, number: gift.number }),
+          });
         }
 
         if (isSavedMessages) {
@@ -936,6 +990,16 @@ const ActionMessageText = ({
         }, { withMarkdown: true });
       }
 
+      case 'noPaidMessagesTokenUsed': {
+        if (isOutgoing) {
+          return lang('ActionNoPaidTokenUsedYou', {
+            user: renderPeerLink(chat?.id, chatTitle || userFallbackText, asPreview),
+          }, { withNodes: true });
+        }
+
+        return lang('ActionNoPaidTokenUsed', { user: senderLink }, { withNodes: true });
+      }
+
       case 'paidMessagesRefunded': {
         const { stars } = action;
         const user = selectPeer(global, chatId);
@@ -947,7 +1011,7 @@ const ActionMessageText = ({
 
         return lang(key, {
           stars: formatStarsAsText(lang, stars),
-          user: renderPeerLink(user?.id, userTitle),
+          user: renderPeerLink(user?.id, userTitle, asPreview),
         }, { withNodes: true, withMarkdown: true });
       }
 
@@ -1268,6 +1332,61 @@ const ActionMessageText = ({
           },
           { withNodes: true },
         );
+      }
+
+      case 'starGiftOnchainOffer': {
+        const { gift, amount, isBuyer } = action;
+        const giftName = lang('GiftUnique', { title: gift.title, number: gift.number });
+        const amountText = formatTonTextFromNanos(lang, amount, true);
+        const variables = {
+          gift: asPreview ? giftName : renderStrong(giftName),
+          amount: asPreview ? amountText : renderStrong(amountText),
+        };
+
+        if (!getMessageReplyInfo(message)) {
+          return lang(isBuyer ? 'GiftOnchainOfferOutgoing' : 'GiftOnchainOfferIncoming', variables,
+            { withNodes: true });
+        }
+
+        const status = getStarGiftOnchainOfferStatus(action, getServerTime());
+        const isSold = status === 'accepted' || status === 'settled';
+        const lines: TeactNode[] = [];
+        if (isBuyer) {
+          lines.push(lang(isSold ? 'GiftOnchainOfferAcceptedBuyer'
+            : status === 'declined' ? 'GiftOnchainOfferDeclinedBuyer'
+              : status === 'cancelled' ? 'GiftOnchainOfferWithdrawnBuyer'
+                : 'GiftOnchainOfferExpiredBuyer', variables, { withNodes: true }));
+
+          if (!isSold && action.buyerRefund !== undefined) {
+            const refundText = formatTonTextFromNanos(lang, action.buyerRefund, true);
+            lines.push(lang('GiftOnchainOfferRefunded', {
+              amount: asPreview ? refundText : renderStrong(refundText),
+            }, { withNodes: true }));
+          }
+
+          if (status === 'cancelled' && action.fine) {
+            const fineText = formatTonTextFromNanos(lang, action.fine, true);
+            lines.push(lang('GiftOnchainOfferFined', {
+              amount: asPreview ? fineText : renderStrong(fineText),
+            }, { withNodes: true }));
+          }
+        } else if (isSold) {
+          lines.push(lang('GiftOnchainOfferAcceptedOwner'));
+          lines.push(lang('GiftOnchainOfferSoldOwner', variables, { withNodes: true }));
+        } else {
+          lines.push(status === 'declined' ? lang('GiftOnchainOfferDeclinedOwner')
+            : lang(
+              status === 'cancelled' ? 'GiftOnchainOfferWithdrawnOwner' : 'GiftOnchainOfferExpiredOwner',
+              variables,
+              { withNodes: true },
+            ));
+        }
+
+        return lines.reduce<TeactNode[]>((nodes, line, i) => {
+          if (i > 0) nodes.push(asPreview ? ' ' : <br key={`break-${i}`} />);
+          nodes.push(line);
+          return nodes;
+        }, []);
       }
 
       case 'starGiftPurchaseOfferDeclined': {

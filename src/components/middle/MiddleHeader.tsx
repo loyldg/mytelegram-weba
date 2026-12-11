@@ -20,6 +20,7 @@ import {
 } from '../../global/helpers';
 import {
   selectChat,
+  selectCurrentMiddleSearch,
   selectCustomEmoji,
   selectIsChatWithSelf,
   selectIsInSelectMode,
@@ -36,12 +37,14 @@ import { IS_TAURI } from '../../util/browser/globalEnvironment';
 import { IS_MAC_OS } from '../../util/browser/windowEnvironment';
 import buildClassName from '../../util/buildClassName';
 import { isUserId } from '../../util/entities/ids';
+import { Bundles } from '../../util/moduleLoader';
 
 import useAppLayout from '../../hooks/useAppLayout';
 import useConnectionStatus from '../../hooks/useConnectionStatus';
 import useLang from '../../hooks/useLang';
 import useLastCallback from '../../hooks/useLastCallback';
 import useLongPress from '../../hooks/useLongPress';
+import useModuleLoader from '../../hooks/useModuleLoader';
 import usePreviousDeprecated from '../../hooks/usePreviousDeprecated';
 import useWindowSize from '../../hooks/window/useWindowSize';
 
@@ -85,6 +88,7 @@ type StateProps = {
   isFetchingDifference?: boolean;
   emojiStatusSticker?: ApiSticker;
   emojiStatusSlug?: string;
+  isMiddleSearchActive?: boolean;
 };
 
 const MiddleHeader = ({
@@ -109,6 +113,7 @@ const MiddleHeader = ({
   emojiStatusSticker,
   emojiStatusSlug,
   isSavedDialog,
+  isMiddleSearchActive,
   onFocusPinnedMessage,
 }: OwnProps & StateProps) => {
   const {
@@ -129,6 +134,9 @@ const MiddleHeader = ({
   const { isTablet } = useAppLayout();
 
   const { width: windowWidth } = useWindowSize();
+
+  // The header fades only under a rendered search capsule, as `MiddleSearch.async` mounts it after its bundle loads
+  const isMiddleSearchLoaded = Boolean(useModuleLoader(Bundles.Extra, 'MiddleSearch', true, true));
 
   const isLeftColumnHideable = windowWidth <= MIN_SCREEN_WIDTH_FOR_STATIC_LEFT_COLUMN;
   const shouldShowCloseButton = isTablet && isLeftColumnShown;
@@ -299,6 +307,7 @@ const MiddleHeader = ({
         {(isLeftColumnHideable || currentTransitionKey > 0) && renderBackButton(shouldShowCloseButton, !isSavedDialog)}
         <div
           className="chat-info-wrapper"
+          data-testid="chat-header-info"
           onMouseDown={handleLongPressMouseDown}
           onMouseUp={handleLongPressMouseUp}
           onMouseLeave={handleLongPressMouseLeave}
@@ -340,6 +349,7 @@ const MiddleHeader = ({
               storyViewerOrigin={StoryViewerOrigin.MiddleHeaderAvatar}
               emojiStatusSize={EMOJI_STATUS_SIZE}
               onEmojiStatusClick={handleChannelStatusClick}
+              forceRoundAvatar
               noRtl
             />
           )}
@@ -357,6 +367,7 @@ const MiddleHeader = ({
           color="translucent"
           onClick={handleBackClick}
           onFileHoverOpen={navigateBack}
+          testId="chat-back"
           ariaLabel={lang(asClose ? 'Close' : 'Back')}
         >
           <div className={buildClassName('animated-close-icon', !asClose && 'state-back')} />
@@ -368,7 +379,7 @@ const MiddleHeader = ({
 
   return (
     <div
-      className="MiddleHeader"
+      className={buildClassName('MiddleHeader', isMiddleSearchActive && isMiddleSearchLoaded && 'search-active')}
       ref={componentRef}
       data-tauri-drag-region={IS_TAURI && IS_MAC_OS ? true : undefined}
     >
@@ -437,6 +448,7 @@ export default memo(withGlobal<OwnProps>(
       emojiStatusSticker,
       emojiStatusSlug,
       isSavedDialog,
+      isMiddleSearchActive: Boolean(selectCurrentMiddleSearch(global)),
     };
   },
 )(MiddleHeader));

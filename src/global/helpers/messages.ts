@@ -22,6 +22,7 @@ import { ApiMessageEntityTypes, MAIN_THREAD_ID } from '../../api/types';
 import {
   LOCAL_MESSAGES_LIMIT,
   LOTTIE_STICKER_MIME_TYPE,
+  NSFW_RESTRICTION_REASON,
   RE_LINK_TEMPLATE,
   SERVICE_NOTIFICATIONS_USER_ID,
   SUPPORTED_AUDIO_CONTENT_TYPES,
@@ -38,7 +39,6 @@ import { areSortedArraysIntersecting, unique } from '../../util/iteratees';
 import { isLocalMessageId } from '../../util/keys/messageKey';
 import { MEMO_EMPTY_ARRAY } from '../../util/memo';
 import { getServerTime } from '../../util/serverTime';
-import { getGlobal } from '../index';
 import {
   selectChatMessage,
   selectPollFromMessage,
@@ -75,21 +75,22 @@ export function getApplicableRestrictionReasons(
   });
 }
 
-export function getMessageOriginalId(message: ApiMessage) {
-  return message.previousLocalId || message.id;
+// Sensitive content is blurred per media and does not block access, same as in other clients
+export function getBlockingRestrictionReasons(
+  restrictionReasons?: ApiRestrictionReason[], ignoreRestrictionReasons?: string[],
+): ApiRestrictionReason[] {
+  return getApplicableRestrictionReasons(restrictionReasons, ignoreRestrictionReasons)
+    .filter((reason) => reason.reason !== NSFW_RESTRICTION_REASON);
 }
 
-export function getMessageTranscription(message: ApiMessage) {
-  const { transcriptionId } = message;
-  const global = getGlobal();
-
-  return transcriptionId && global.transcriptions[transcriptionId]?.text;
+export function getMessageOriginalId(message: ApiMessage) {
+  return message.previousLocalId || message.id;
 }
 
 export function hasMessageText(message: MediaContainer) {
   const {
     action, text, sticker, photo, video, audio, voice, document, pollId, todo, dice,
-    webPage, contact, invoice, location, game, storyData, giveaway, giveawayResults, paidMedia,
+    webPage, contact, invoice, location, game, storyData, giveaway, giveawayResults, paidMedia, widget,
   } = message.content;
 
   if (pollId) return false;
@@ -97,7 +98,7 @@ export function hasMessageText(message: MediaContainer) {
   return Boolean(text) || !(
     sticker || photo || video || audio || voice || document || contact || pollId || todo || webPage
     || invoice || location || game || storyData || giveaway || giveawayResults || dice
-    || paidMedia || action?.type === 'phoneCall'
+    || paidMedia || widget || action?.type === 'phoneCall'
   );
 }
 
@@ -196,11 +197,18 @@ export function getMessageTextWithFallback(lang: LangFn, message: MediaContainer
   return { text: richMessageText || lang('MessageUnsupported') };
 }
 
+export function isMessageUnsupported(message: MediaContainer) {
+  return !Object.keys(message.content).length;
+}
+
 export function getMessageCustomShape(message: ApiMessage): boolean {
+  // An unsupported message is a standalone plate, with no bubble of its own
+  if (isMessageUnsupported(message)) return true;
+
   const {
     text, sticker, photo, video, audio, voice,
     document, pollId, webPage, contact, action,
-    game, invoice, location, storyData, dice,
+    game, invoice, location, storyData, dice, widget,
   } = message.content;
 
   if (sticker || (video?.isRound) || dice) {
@@ -208,7 +216,7 @@ export function getMessageCustomShape(message: ApiMessage): boolean {
   }
 
   if (!text || photo || video || audio || voice || document || pollId || webPage || contact || action || game
-    || invoice || location || storyData) {
+    || invoice || location || storyData || widget) {
     return false;
   }
 
@@ -402,7 +410,7 @@ export function mergeIdRanges(ranges: number[][], idsUpdate: number[]): number[]
   return newOutlyingLists;
 }
 
-export function extractMessageText(message: ApiMessage | ApiStory, inChatList = false) {
+export function extractMessageText(message: ApiMessage | ApiStory, asPreview?: boolean) {
   const contentText = message.content.text;
   if (!contentText) {
     const richMessageText = message.content.richMessage && getRichMessagePreviewText(message.content.richMessage);
@@ -420,7 +428,7 @@ export function extractMessageText(message: ApiMessage | ApiStory, inChatList = 
         entities = [
           ...entities || [],
           {
-            type: inChatList ? ApiMessageEntityTypes.Spoiler : ApiMessageEntityTypes.Code,
+            type: asPreview ? ApiMessageEntityTypes.Spoiler : ApiMessageEntityTypes.Code,
             offset: text.indexOf(authCode),
             length: authCode.length,
           },
@@ -429,7 +437,7 @@ export function extractMessageText(message: ApiMessage | ApiStory, inChatList = 
       }
     }
 
-    if (inChatList && message.chatId === VERIFICATION_CODES_USER_ID && entities) {
+    if (asPreview && message.chatId === VERIFICATION_CODES_USER_ID && entities) {
       // Wrap code entities in spoiler
       const hasCodeEntities = entities.some((entity) => entity.type === ApiMessageEntityTypes.Code);
       if (hasCodeEntities) {
@@ -679,4 +687,18 @@ export function prepareMessageReplyInfo(
     replyToMsgId: additionalReplyInfo?.replyToMsgId || Number(threadId),
     replyToTopId: additionalReplyInfo?.replyToTopId || (!isMainThread ? Number(threadId) : undefined),
   };
+}
+
+export function getOutgoingMessagesCount({
+  attachmentsCount = 0, hasText, isGrouped, forwardedCount = 0,
+}: {
+  attachmentsCount?: number;
+  hasText?: boolean;
+  isGrouped?: boolean;
+  forwardedCount?: number;
+}) {
+  if (!forwardedCount && attachmentsCount <= 1) return 1;
+
+  const hasSeparateText = hasText && !(isGrouped && attachmentsCount);
+  return forwardedCount + attachmentsCount + (hasSeparateText ? 1 : 0);
 }

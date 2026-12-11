@@ -93,6 +93,10 @@ addActionHandler('apiUpdate', (global, actions, update): ActionReturnType => {
       actions.sync();
       break;
 
+    case 'requestChatSync':
+      actions.syncChat({ chatId: update.chatId });
+      break;
+
     case 'updateFetchingDifference':
       global = { ...global, isFetchingDifference: update.isFetching };
       setGlobal(global);
@@ -179,6 +183,7 @@ function onUpdateAuthorizationState<T extends GlobalState>(global: T, update: Ap
       setGlobal(global);
       break;
     case 'authorizationStateReady': {
+      getActions().loadChatThemes();
       if (wasAuthReady) {
         break;
       }

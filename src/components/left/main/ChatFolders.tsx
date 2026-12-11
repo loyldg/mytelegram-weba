@@ -1,4 +1,4 @@
-import { memo, useEffect, useRef } from '@teact';
+import { memo, useEffect, useMemo, useRef } from '@teact';
 import { getActions, withGlobal } from '../../../global';
 
 import type { ApiChatFolder, ApiChatlistExportedInvite } from '../../../api/types';
@@ -16,9 +16,10 @@ import captureEscKeyListener from '../../../util/captureEscKeyListener';
 import { captureEvents, SwipeDirection } from '../../../util/captureEvents';
 import { resolveTransitionName } from '../../../util/resolveTransitionName';
 
-import useDerivedState from '../../../hooks/useDerivedState';
 import useFolderTabs from '../../../hooks/useFolderTabs';
 import useHistoryBack from '../../../hooks/useHistoryBack';
+import { useIntersectionObserver } from '../../../hooks/useIntersectionObserver';
+import useKeyboardShortcuts from '../../../hooks/useKeyboardShortcuts';
 import useLang from '../../../hooks/useLang';
 import useLastCallback from '../../../hooks/useLastCallback';
 import useScrolledState from '../../../hooks/useScrolledState';
@@ -40,7 +41,7 @@ type StateProps = {
   folderInvitesById: Record<number, ApiChatlistExportedInvite[]>;
   orderedFolderIds?: number[];
   activeChatFolder: number;
-  currentUserId?: string;
+  unreadOnlyFolderIds?: number[];
   animationLevel: AnimationLevel;
   shouldSkipHistoryAnimations?: boolean;
   maxFolders: number;
@@ -52,7 +53,6 @@ type StateProps = {
   isStoryRibbonShown?: boolean;
 };
 
-const SAVED_MESSAGES_HOTKEY = '0';
 const FIRST_FOLDER_INDEX = 0;
 
 const ChatFolders = ({
@@ -60,7 +60,7 @@ const ChatFolders = ({
   chatFoldersById,
   orderedFolderIds,
   activeChatFolder,
-  currentUserId,
+  unreadOnlyFolderIds,
   isForumPanelOpen,
   animationLevel,
   shouldSkipHistoryAnimations,
@@ -77,7 +77,6 @@ const ChatFolders = ({
   const {
     loadChatFolders,
     setActiveChatFolder,
-    openChat,
   } = getActions();
 
   const transitionRef = useRef<HTMLDivElement>();
@@ -95,16 +94,14 @@ const ChatFolders = ({
     updateScrollState(activeList ?? undefined);
   }, [activeChatFolder, updateScrollState]);
 
-  const {
-    ref,
-    shouldRender: shouldRenderStoryRibbon,
-    getIsClosing: getIsStoryRibbonClosing,
-  } = useShowTransition({
+  const { ref, shouldRender: shouldRenderStoryRibbon } = useShowTransition({
     isOpen: isStoryRibbonShown,
     className: false,
     withShouldRender: true,
   });
-  const isStoryRibbonClosing = useDerivedState(getIsStoryRibbonClosing);
+  const isStoryRibbonClosing = !isStoryRibbonShown && shouldRenderStoryRibbon;
+
+  const { observe: observeIntersectionForPlaying } = useIntersectionObserver({ rootRef: ref });
 
   const scrollToTop = useLastCallback(() => {
     const activeList = ref.current?.querySelector<HTMLElement>('#LeftColumn .chat-list.Transition_slide-active');
@@ -112,6 +109,12 @@ const ChatFolders = ({
       top: 0,
       behavior: 'smooth',
     });
+  });
+
+  const openFolder = useLastCallback((index: number) => {
+    if (activeChatFolder === index) return;
+
+    setActiveChatFolder({ activeChatFolder: index }, { forceOnHeavyAnimation: true });
   });
 
   const { displayedFolders, folderTabs } = useFolderTabs({
@@ -123,17 +126,14 @@ const ChatFolders = ({
     maxChatLists,
     folderInvitesById,
     maxFolderInvites,
+    unreadOnlyFolderIds,
+    observeIntersectionForPlaying,
+    onOpenFolder: openFolder,
   });
 
   const allChatsFolderIndex = displayedFolders?.findIndex((folder) => folder.id === ALL_FOLDER_ID);
   const isInAllChatsFolder = allChatsFolderIndex === activeChatFolder;
   const isInFirstFolder = FIRST_FOLDER_INDEX === activeChatFolder;
-
-  const openFolder = useLastCallback((index: number) => {
-    if (activeChatFolder === index) return;
-
-    setActiveChatFolder({ activeChatFolder: index }, { forceOnHeavyAnimation: true });
-  });
 
   const handleSwitchTab = useLastCallback((index: number) => {
     if (activeChatFolder === index) {
@@ -192,31 +192,16 @@ const ChatFolders = ({
     onBack: () => setActiveChatFolder({ activeChatFolder: FIRST_FOLDER_INDEX }, { forceOnHeavyAnimation: true }),
   });
 
-  useEffect(() => {
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.ctrlKey && e.shiftKey && e.code.startsWith('Digit') && folderTabs) {
-        const [, digit] = e.code.match(/Digit(\d)/) || [];
-        if (!digit) return;
+  useKeyboardShortcuts(useMemo(() => (folderTabs ? {
+    openFolderByNumber: (e: KeyboardEvent) => {
+      const [, digit] = e.code.match(/Digit(\d)/) || [];
+      const folder = Number(digit) - 1;
+      if (folder > folderTabs.length - 1) return false;
 
-        if (digit === SAVED_MESSAGES_HOTKEY) {
-          openChat({ id: currentUserId, shouldReplaceHistory: true });
-          return;
-        }
-
-        const folder = Number(digit) - 1;
-        if (folder > folderTabs.length - 1) return;
-
-        setActiveChatFolder({ activeChatFolder: folder }, { forceOnHeavyAnimation: true });
-        e.preventDefault();
-      }
-    };
-
-    document.addEventListener('keydown', handleKeyDown, true);
-
-    return () => {
-      document.removeEventListener('keydown', handleKeyDown, true);
-    };
-  }, [currentUserId, folderTabs, openChat, setActiveChatFolder]);
+      setActiveChatFolder({ activeChatFolder: folder }, { forceOnHeavyAnimation: true });
+      return true;
+    },
+  } : undefined), [folderTabs]));
 
   const {
     ref: placeholderRef,
@@ -228,14 +213,16 @@ const ChatFolders = ({
   });
 
   function renderCurrentTab(isActive: boolean) {
-    const activeFolder = Object.values(chatFoldersById)
-      .find(({ id }) => id === folderTabs![activeChatFolder].id);
+    const activeFolderId = folderTabs?.[activeChatFolder]?.id ?? ALL_FOLDER_ID;
+    const activeFolder = Object.values(chatFoldersById).find(({ id }) => id === activeFolderId);
     const isFolder = activeFolder && !isInAllChatsFolder;
+    const isUnreadOnly = unreadOnlyFolderIds?.includes(activeFolderId);
 
     return (
       <ChatList
         folderType={isFolder ? 'folder' : 'all'}
         folderId={isFolder ? activeFolder.id : undefined}
+        isUnreadOnly={isUnreadOnly}
         isActive={isActive}
         isForumPanelOpen={isForumPanelOpen}
         foldersDispatch={foldersDispatch}
@@ -310,11 +297,10 @@ export default memo(withGlobal<OwnProps>(
           archived: archivedStories,
         },
       },
-      currentUserId,
       archiveSettings,
     } = global;
     const { animationLevel } = selectSharedSettings(global);
-    const { shouldSkipHistoryAnimations, activeChatFolder } = selectTabState(global);
+    const { shouldSkipHistoryAnimations, activeChatFolder, unreadOnlyFolderIds } = selectTabState(global);
     const { storyViewer: { isRibbonShown: isStoryRibbonShown } } = selectTabState(global);
 
     return {
@@ -322,7 +308,7 @@ export default memo(withGlobal<OwnProps>(
       folderInvitesById,
       orderedFolderIds,
       activeChatFolder,
-      currentUserId,
+      unreadOnlyFolderIds,
       animationLevel,
       shouldSkipHistoryAnimations,
       hasArchivedChats: Boolean(archived?.length),

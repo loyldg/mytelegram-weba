@@ -80,6 +80,7 @@ type TelegramClientParams = {
   shouldAllowHttpTransport: boolean;
   shouldForceHttpTransport: boolean;
   shouldDebugExportedSenders: boolean;
+  noMediaPreconnect?: boolean;
 };
 
 type TimeoutId = number;
@@ -97,6 +98,8 @@ const DEFAULT_DC_ID = 2;
 const DEFAULT_WEBDOCUMENT_DC_ID = 4;
 const EXPORTED_SENDER_RECONNECT_TIMEOUT = 1000; // 1 sec
 const EXPORTED_SENDER_RELEASE_TIMEOUT = 30000; // 30 sec
+// Media sockets wait in the browser's connection queue, so they switch to HTTP on their own only after two failures
+const EXPORTED_SENDER_RETRIES_TO_FALLBACK = 2;
 const WEBDOCUMENT_REQUEST_PART_SIZE = 131072; // 128kb
 const STATIC_MAP_REQUEST_PART_SIZE = 524288; // 512kb
 
@@ -209,7 +212,7 @@ class TelegramClient {
   private _isSwitchingDc = false;
   private _destroyed = false;
   private _connectedDeferred = new Deferred();
-  private pingCallback?: () => Promise<void>;
+  private pingCallback?: () => void;
 
   private _initWith: (x: unknown) => Api.InvokeWithLayer;
   private _languageAnnouncementPromise = Promise.resolve();
@@ -376,6 +379,8 @@ class TelegramClient {
     this._connectedDeferred.resolve();
     this._isSwitchingDc = false;
 
+    if (this._args.noMediaPreconnect) return;
+
     // Prepare file connection on current DC to speed up initial media loading
     const mediaSender = await this._borrowExportedSender(this.session.dcId, false, undefined, 0, this.isPremium);
     if (mediaSender) this.releaseExportedSender(mediaSender);
@@ -400,7 +405,7 @@ class TelegramClient {
     }
   }
 
-  setPingCallback(callback: () => Promise<void>) {
+  setPingCallback(callback: () => void) {
     this.pingCallback = callback;
   }
 
@@ -458,7 +463,7 @@ class TelegramClient {
         if (!lastInterval || lastInterval < PING_INTERVAL_TO_WAKE_UP) {
           await attempts(() => timeout(ping, PING_TIMEOUT), PING_FAIL_ATTEMPTS, PING_FAIL_INTERVAL);
         } else {
-          let wakeUpWarningTimeout: TimeoutId | undefined = setTimeout(() => {
+          let wakeUpWarningTimeout: TimeoutId | undefined = self.setTimeout(() => {
             this._handleUpdate(new UpdateConnectionState(UpdateConnectionState.disconnected));
             wakeUpWarningTimeout = undefined;
           }, PING_WAKE_UP_WARNING_TIMEOUT);
@@ -494,11 +499,7 @@ class TelegramClient {
       // just stop even if we're connected. Do so every 30 minutes.
 
       if (Date.now() - this._lastRequest > 30 * 60 * 1000) {
-        try {
-          await this.pingCallback?.();
-        } catch (e: unknown) {
-          // we don't care about errors here
-        }
+        this.pingCallback?.();
 
         lastPongAt = undefined;
       }
@@ -781,7 +782,7 @@ class TelegramClient {
     if (this._exportedSenderRefCounter[dcId][index] <= 0) {
       if (!this._exportedSenderReleaseTimeouts[dcId]) this._exportedSenderReleaseTimeouts[dcId] = {};
 
-      this._exportedSenderReleaseTimeouts[dcId][index] = setTimeout(() => {
+      this._exportedSenderReleaseTimeouts[dcId][index] = self.setTimeout(() => {
         // eslint-disable-next-line no-console
         if (this._shouldDebugExportedSenders) console.log(`[CC] [idx=${index} dcId=${dcId}] 🚪 Release`);
         sender.disconnect();
@@ -882,7 +883,7 @@ class TelegramClient {
       senderIndex: index,
       timeOffset: getServerTimeOffset(),
       retries: this._connectionRetries,
-      retriesToFallback: this._connectionRetriesToFallback,
+      retriesToFallback: EXPORTED_SENDER_RETRIES_TO_FALLBACK,
       delay: this._retryDelay,
       retryMainConnectionDelay: this._retryMainConnectionDelay,
       shouldForceHttpTransport: this._shouldForceHttpTransport,
@@ -898,6 +899,7 @@ class TelegramClient {
       updateCallback: this._handleUpdate.bind(this),
       getShouldDebugExportedSenders: this.getShouldDebugExportedSenders.bind(this),
       onConnectionBreak: () => this._cleanupExportedSender(dcId, index),
+      getShouldUseFallback: () => Boolean(this._sender?.getIsFallback()),
     });
   }
 

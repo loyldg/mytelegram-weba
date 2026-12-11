@@ -13,7 +13,7 @@ import { getAllMultitabTokens, getCurrentTabId, reestablishMasterToSelf } from '
 import { getAllNotificationsCount } from '../../../util/folderManager';
 import getIsAppUpdateNeeded from '../../../util/getIsAppUpdateNeeded';
 import { shouldShowErrorDialog } from '../../../util/getReadableErrorText';
-import { compact, unique } from '../../../util/iteratees';
+import { areSortedArraysEqual, compact, unique } from '../../../util/iteratees';
 import { getTranslationFn, refreshFromCache } from '../../../util/localization';
 import updateIcon from '../../../util/updateIcon';
 import { setPageTitle, setPageTitleInstant } from '../../../util/updatePageTitle';
@@ -35,6 +35,7 @@ import {
   selectIsChatWithBot,
   selectIsChatWithSelf,
   selectIsCurrentUserPremium,
+  selectIsPeerPaidMessagesStarsUnknown,
   selectIsTrustedBot,
   selectPeerPaidMessagesStars,
   selectSender,
@@ -333,11 +334,14 @@ addActionHandler('reorderStickerSets', (global, actions, payload): ActionReturnT
 
 addActionHandler('showAllowedMessageTypesNotification', (global, actions, payload): ActionReturnType => {
   const { chatId, messageListType, tabId = getCurrentTabId() } = payload;
+  const localId = `allowedMessageTypes-${chatId}`;
 
-  const paidMessagesStars = selectPeerPaidMessagesStars(global, chatId);
+  const isPaidChat = Boolean(selectPeerPaidMessagesStars(global, chatId))
+    || selectIsPeerPaidMessagesStarsUnknown(global, chatId);
 
-  if (paidMessagesStars && messageListType === 'scheduled') {
+  if (isPaidChat && messageListType === 'scheduled') {
     actions.showNotification({
+      localId,
       message: {
         key: 'DescriptionScheduledPaidMessagesNotAllowed',
       },
@@ -370,6 +374,7 @@ addActionHandler('showAllowedMessageTypesNotification', (global, actions, payloa
 
   if (!allowedContent.length) {
     actions.showNotification({
+      localId,
       message: {
         key: 'ChatSendNotAllowedText',
         options: { withNodes: true, withMarkdown: true, renderTextFilters: ['br', 'links'] },
@@ -382,6 +387,7 @@ addActionHandler('showAllowedMessageTypesNotification', (global, actions, payloa
   const allowedContentString = lang.conjunction(allowedContent);
 
   actions.showNotification({
+    localId,
     message: {
       key: 'ChatSendAllowedContentText',
       variables: {
@@ -430,10 +436,13 @@ addActionHandler('dismissDialog', (global, actions, payload): ActionReturnType =
 });
 
 addActionHandler('toggleSafeLinkModal', (global, actions, payload): ActionReturnType => {
-  const { url: safeLinkModalUrl, tabId = getCurrentTabId() } = payload;
+  const { url: safeLinkModalUrl, isWidget, tabId = getCurrentTabId() } = payload;
+
+  if (isWidget && selectTabState(global, tabId).safeLinkModalUrl) return undefined;
 
   return updateTabState(global, {
     safeLinkModalUrl,
+    safeLinkModalIsWidget: safeLinkModalUrl ? isWidget : undefined,
   }, tabId);
 });
 
@@ -667,12 +676,17 @@ addActionHandler('closeCustomEmojiSets', (global, actions, payload): ActionRetur
 addActionHandler('updateLastRenderedCustomEmojis', (global, actions, payload): ActionReturnType => {
   const { ids } = payload;
   const { lastRendered } = global.customEmojis;
+  const updatedLastRendered = unique([...lastRendered, ...ids]).slice(0, GLOBAL_STATE_CACHE_CUSTOM_EMOJI_LIMIT);
+
+  if (areSortedArraysEqual(lastRendered, updatedLastRendered)) {
+    return undefined;
+  }
 
   return {
     ...global,
     customEmojis: {
       ...global.customEmojis,
-      lastRendered: unique([...lastRendered, ...ids]).slice(0, GLOBAL_STATE_CACHE_CUSTOM_EMOJI_LIMIT),
+      lastRendered: updatedLastRendered,
     },
   };
 });
@@ -1039,7 +1053,9 @@ addActionHandler('openCocoonModal', (global, actions, payload): ActionReturnType
 addTabStateResetterAction('closeCocoonModal', 'isCocoonModalOpen');
 
 addActionHandler('requestMessageMediaEditor', (global, actions, payload): ActionReturnType => {
-  const { chatId, messageId, tabId = getCurrentTabId() } = payload;
+  const {
+    chatId, messageId, videoTime, tabId = getCurrentTabId(),
+  } = payload;
 
   const message = selectChatMessage(global, chatId, messageId);
   if (!message || !canEditMediaInEditor(message)) return;
@@ -1048,6 +1064,7 @@ addActionHandler('requestMessageMediaEditor', (global, actions, payload): Action
     messageMediaEditorRequest: {
       chatId: message.chatId,
       messageId: message.id,
+      videoTime,
     },
   }, tabId);
 });

@@ -1,3 +1,5 @@
+@use "../../styles/mixins";
+
 .MenuItem {
   --ripple-color: rgba(0, 0, 0, 0.08);
 
@@ -37,7 +39,7 @@
     color: white;
     text-align: center;
 
-    background: var(--color-gray);
+    background: var(--color-badge-muted);
   }
 
   &.compact .right-badge {
@@ -58,10 +60,6 @@
 
   .menu-item-name {
     margin-right: 2rem;
-
-    &.capitalize {
-      text-transform: capitalize;
-    }
   }
 
   &.disabled {
@@ -147,14 +145,23 @@
 
     @media (hover: hover) {
       &:hover,
-      &:focus,
-      &:active {
+      &:focus {
         text-decoration: none;
-        background: var(--color-background-compact-menu-hover);
+        background: var(--color-interactive-element-hover);
       }
 
       &:active {
         transform: scale(0.98);
+        text-decoration: none;
+        background: var(--color-interactive-element-active);
+      }
+
+      @include mixins.without-glass {
+        &:hover,
+        &:focus,
+        &:active {
+          background: var(--color-background-compact-menu-hover);
+        }
       }
     }
   }

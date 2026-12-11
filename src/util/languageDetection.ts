@@ -1,4 +1,4 @@
-import type { FastTextApi } from '../lib/fasttextweb/fasttext.worker';
+import type { FastTextApi } from '../lib/fasttext/fasttext.worker';
 import type { Connector } from './PostMessageConnector';
 
 import { DEBUG } from '../config';
@@ -10,7 +10,6 @@ import { createConnector } from './PostMessageConnector';
 const DETECTOR_INIT_DELAY = 4000;
 
 const DEFAULT_THRESHOLD = 0.2;
-const DEFAULT_LABELS_COUNT = 5;
 
 const UNDEFINED_LANGUAGE = 'und';
 
@@ -37,7 +36,7 @@ async function initLanguageDetection() {
 
   if (!worker) {
     worker = createConnector<FastTextApi>(
-      new Worker(new URL('../lib/fasttextweb/fasttext.worker.ts', import.meta.url), { type: 'module' }),
+      new Worker(new URL('../lib/fasttext/fasttext.worker.ts', import.meta.url), { type: 'module' }),
     );
     initializationDeferred.resolve();
   }
@@ -47,49 +46,23 @@ function isInitialized() {
   return Boolean(languageDetector || worker);
 }
 
+// Resolves to `undefined` when the language is not recognized, and rejects when detection fails
 export async function detectLanguage(text: string, threshold = DEFAULT_THRESHOLD): Promise<string | undefined> {
   if (!isInitialized()) await initializationDeferred.promise;
 
   if (languageDetector) {
-    try {
-      const results = await languageDetector.detect(text);
-      const first = results[0];
-      if (
-        !first
-        || first.detectedLanguage === UNDEFINED_LANGUAGE
-        || !first.confidence
-        || first.confidence < threshold
-      ) return undefined;
+    const results = await languageDetector.detect(text);
+    const first = results[0];
+    if (
+      !first
+      || first.detectedLanguage === UNDEFINED_LANGUAGE
+      || !first.confidence
+      || first.confidence < threshold
+    ) return undefined;
 
-      return first.detectedLanguage;
-    } catch (error) {
-      // eslint-disable-next-line no-console
-      if (DEBUG) console.error('Failed to detect language: ', error);
-      return undefined;
-    }
+    return first.detectedLanguage;
   }
 
   const result = await worker!.request({ name: 'detectLanguage', args: [text, threshold] });
-  return result;
-}
-
-export async function detectLanguageProbability(
-  text: string, labelsCount = DEFAULT_LABELS_COUNT, threshold = DEFAULT_THRESHOLD,
-): Promise<LanguageDetectionResult[] | undefined> {
-  if (!isInitialized()) await initializationDeferred.promise;
-  if (languageDetector) {
-    try {
-      const results = await languageDetector.detect(text);
-      return results.filter((result) => result.detectedLanguage !== UNDEFINED_LANGUAGE
-        && (result.confidence && result.confidence >= threshold))
-        .slice(0, labelsCount);
-    } catch (error) {
-      // eslint-disable-next-line no-console
-      if (DEBUG) console.error('Failed to detect language probability: ', error);
-      return undefined;
-    }
-  }
-
-  const result = await worker!.request({ name: 'detectLanguageProbability', args: [text, labelsCount, threshold] });
   return result;
 }

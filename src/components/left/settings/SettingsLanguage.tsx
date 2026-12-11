@@ -21,9 +21,9 @@ import useLastCallback from '../../../hooks/useLastCallback';
 import ItemPicker, { type ItemPickerOption } from '../../common/pickers/ItemPicker';
 import PickerItem from '../../common/pickers/PickerItem';
 import Island, { IslandDescription, IslandTitle } from '../../gili/layout/Island';
+import Row, { RowDividerInset } from '../../gili/layout/Row';
 import Checkbox from '../../ui/Checkbox';
 import DropdownMenu from '../../ui/DropdownMenu';
-import ListItem from '../../ui/ListItem';
 import Loading from '../../ui/Loading';
 import MenuItem from '../../ui/MenuItem';
 import Radio from '../../ui/Radio';
@@ -112,6 +112,7 @@ const SettingsLanguage = ({
       label: nativeName,
       subLabel: name,
       isLoading: langCode === selectedLanguage && isLoading,
+      testId: `language-${langCode}`,
     } satisfies ItemPickerOption)).sort((a) => {
       return currentLangCode && (a.value === currentLangCode || a.value === shortLangCode) ? -1 : 0;
     });
@@ -174,13 +175,13 @@ const SettingsLanguage = ({
               onCheck={handleShouldTranslateChatsChange}
             />
             {(canTranslate || canTranslateChatsEnabled) && (
-              <ListItem
-                narrow
+              <Row
+                title={lang('DoNotTranslate')}
+                after={doNotTranslateText}
+                afterClassName="settings-item__current-value"
+                dividerInset={RowDividerInset.WideCompact}
                 onClick={handleDoNotSelectOpen}
-              >
-                {lang('DoNotTranslate')}
-                <span className="settings-item__current-value">{doNotTranslateText}</span>
-              </ListItem>
+              />
             )}
           </Island>
           <IslandDescription>

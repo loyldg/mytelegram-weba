@@ -10,9 +10,11 @@ import {
   addChats,
   addStoriesForPeer,
   addUsers,
+  batchMessageStoreUpdates,
   removeBlockedUser,
   removePeerStory,
   replaceWebPage,
+  updateChatTopicsState,
   updateFullWebPage,
   updateLastReadStoryForPeer,
   updatePeerStory,
@@ -34,13 +36,16 @@ addActionHandler('apiUpdate', (global, actions, update): ActionReturnType => {
   switch (update['@type']) {
     case 'updateEntities': {
       const {
-        users, chats, threadInfos, polls, webPages,
+        users, chats, threadInfos, polls, webPages, topics,
       } = update;
       if (users) global = addUsers(global, users);
       if (chats) global = addChats(global, chats);
       if (threadInfos) {
-        threadInfos.forEach((threadInfo) => {
-          global = updateThreadInfo(global, threadInfo);
+        global = batchMessageStoreUpdates(global, (batchGlobal) => {
+          threadInfos.forEach((threadInfo) => {
+            batchGlobal = updateThreadInfo(batchGlobal, threadInfo);
+          });
+          return batchGlobal;
         });
       }
       if (polls) {
@@ -57,6 +62,9 @@ addActionHandler('apiUpdate', (global, actions, update): ActionReturnType => {
           }
         });
       }
+      topics?.forEach((topicsState) => {
+        global = updateChatTopicsState(global, topicsState);
+      });
       setGlobal(global);
       break;
     }
@@ -156,7 +164,8 @@ addActionHandler('apiUpdate', (global, actions, update): ActionReturnType => {
       Object.values(global.byTabId).forEach((tabState) => {
         Object.entries(selectTabBrowserState(tabState).openedTabs).forEach(([tabKey, browserTab]) => {
           if (browserTab.type === 'webApp' && browserTab.webApp.queryId === update.queryId) {
-            actions.resetDraftReplyInfo({ tabId: tabState.id });
+            const { peerId, threadId } = browserTab.webApp;
+            if (peerId && threadId !== undefined) actions.resetDraftReplyInfo({ chatId: peerId, threadId });
             actions.closeBrowserTab({ key: tabKey, skipClosingConfirmation: true, tabId: tabState.id });
           }
         });

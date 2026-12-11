@@ -21,6 +21,8 @@ import type {
   ApiTypingStatus,
 } from './chats';
 import type {
+  ApiAiComposeStyle,
+  ApiChatTopicsState,
   ApiFormattedText,
   ApiMediaExtendedPreview,
   ApiMessage,
@@ -32,6 +34,7 @@ import type {
   ApiReactions,
   ApiStickerSet,
   ApiThreadInfo,
+  ApiTopic,
   ApiWebPage,
   BoughtPaidMedia,
 } from './messages';
@@ -41,7 +44,9 @@ import type {
   ApiNotifyPeerType,
   ApiPasskeyOption,
   ApiPeerNotifySettings,
+  ApiPeerTheme,
   ApiSessionData,
+  ApiWallpaper,
 } from './misc';
 import type { ApiEmojiStatusType, ApiPeerSettings } from './peers';
 import type { ApiRichMessage } from './richMessage';
@@ -425,6 +430,15 @@ export type ApiUpdateMessagePoll = {
   webPages?: ApiWebPage[];
 };
 
+export type ApiUpdateMessageWidgetData = {
+  '@type': 'updateMessageWidgetData';
+  chatId: string;
+  messageId: number;
+  chatData?: string;
+  publicData?: string;
+  publicDataHash?: string;
+};
+
 export type ApiUpdateMessagePollUnread = {
   '@type': 'updateMessagePollUnread';
   chatId: string;
@@ -486,6 +500,12 @@ export type ApiUpdateDraftMessage = {
   draft?: ApiDraft;
 };
 
+export type ApiUpdateAiChatStyle = {
+  '@type': 'updateAiChatStyle';
+  chatId: string;
+  style?: ApiAiComposeStyle;
+};
+
 export type ApiUpdateMessageReactions = {
   '@type': 'updateMessageReactions';
   id: number;
@@ -521,6 +541,19 @@ export type ApiUpdatePeerHistoryTtl = {
   '@type': 'updatePeerHistoryTtl';
   id: string;
   ttlPeriod?: number;
+};
+
+export type ApiUpdatePeerTheme = {
+  '@type': 'updatePeerTheme';
+  id: string;
+  peerTheme?: ApiPeerTheme;
+  shouldReload?: boolean;
+};
+
+export type ApiUpdatePeerWallpaper = {
+  '@type': 'updatePeerWallpaper';
+  id: string;
+  wallpaper?: ApiWallpaper;
 };
 
 export type ApiUpdateUser = {
@@ -818,6 +851,13 @@ export type ApiUpdateTopic = {
   topicId: number;
 };
 
+export type ApiUpdateTopicEdit = {
+  '@type': 'updateTopicEdit';
+  chatId: string;
+  topicId: number;
+  topicEdit: Partial<ApiTopic>;
+};
+
 export type ApiUpdateTopics = {
   '@type': 'updateTopics';
   chatId: string;
@@ -898,6 +938,11 @@ export type ApiUpdateStealthMode = {
 
 export type ApiRequestSync = {
   '@type': 'requestSync';
+};
+
+export type ApiRequestChatSync = {
+  '@type': 'requestChatSync';
+  chatId: string;
 };
 
 export type ApiUpdateAttachMenuBots = {
@@ -1000,6 +1045,7 @@ export type ApiUpdateEntities = {
   threadInfos?: ApiThreadInfo[];
   polls?: ApiMessagePoll[];
   webPages?: ApiWebPage[];
+  topics?: ApiChatTopicsState[];
 };
 
 export type ApiUpdatePaidReactionPrivacy = {
@@ -1042,13 +1088,16 @@ export type ApiUpdate = (
   ApiUpdateChatListType | ApiUpdateChatFolder | ApiUpdateChatFoldersOrder | ApiUpdateRecommendedChatFolders |
   ApiUpdateNewMessage | ApiUpdateMessage | ApiUpdateNewEphemeralMessage | ApiUpdateEphemeralMessage
   | ApiUpdateDeleteEphemeralMessages | ApiUpdateThreadInfo | ApiUpdateCommonBoxMessages | ApiUpdatePasskeyOption |
-  ApiUpdateDeleteMessages | ApiUpdateMessagePoll | ApiUpdateMessagePollUnread | ApiUpdateMessagePollVote |
+  ApiUpdateDeleteMessages | ApiUpdateMessageWidgetData |
+  ApiUpdateMessagePoll | ApiUpdateMessagePollUnread | ApiUpdateMessagePollVote |
   ApiUpdateDeleteHistory |
   ApiDeleteParticipantHistory | ApiUpdateMessageSendSucceeded | ApiUpdateMessageSendFailed |
   ApiUpdateServiceNotification | ApiDeleteContact | ApiUpdateUser | ApiUpdateUserStatus |
   ApiUpdateUserFullInfo | ApiUpdateVideoProcessingPending | ApiUpdatePeerSettings | ApiUpdatePeerHistoryTtl
+  | ApiUpdatePeerTheme | ApiUpdatePeerWallpaper
   | ApiUpdateUserAlreadyAuthorized |
-  ApiUpdateAvatar | ApiUpdateMessageImage | ApiUpdateDraftMessage | ApiUpdateScheduledMessageSendFailed |
+  ApiUpdateAvatar | ApiUpdateMessageImage | ApiUpdateDraftMessage | ApiUpdateAiChatStyle |
+  ApiUpdateScheduledMessageSendFailed |
   ApiUpdateError | ApiUpdateResetContacts | ApiUpdateStartEmojiInteraction | ApiUpdateThreadReadState |
   ApiUpdateFavoriteStickers | ApiUpdateStickerSet | ApiUpdateStickerSets | ApiUpdateStickerSetsOrder |
   ApiUpdateRecentStickers | ApiUpdateSavedGifs | ApiUpdateNewScheduledMessage | ApiUpdateMoveStickerSetToTop |
@@ -1066,9 +1115,10 @@ export type ApiUpdate = (
   ApiUpdatePhoneCall | ApiUpdatePhoneCallSignalingData | ApiUpdatePhoneCallMediaState |
   ApiUpdatePhoneCallConnectionState | ApiUpdateBotMenuButton | ApiUpdateTranscribedAudio | ApiUpdateUserEmojiStatus |
   ApiUpdateMessageExtendedMedia | ApiUpdateConfig | ApiUpdateTopicNotifySettings | ApiUpdatePinnedTopic |
-  ApiUpdatePinnedTopicsOrder | ApiUpdateTopic | ApiUpdateTopics | ApiUpdateRecentEmojiStatuses |
+  ApiUpdatePinnedTopicsOrder | ApiUpdateTopic | ApiUpdateTopicEdit | ApiUpdateTopics | ApiUpdateRecentEmojiStatuses |
   ApiUpdateRecentReactions | ApiUpdateStory | ApiUpdateReadStories | ApiUpdateDeleteStory | ApiUpdateSentStoryReaction |
-  ApiRequestReconnectApi | ApiRequestSync | ApiUpdateFetchingDifference | ApiUpdateChannelMessages |
+  ApiRequestReconnectApi | ApiRequestSync | ApiRequestChatSync |
+  ApiUpdateFetchingDifference | ApiUpdateChannelMessages |
   ApiUpdateStealthMode | ApiUpdateAttachMenuBots | ApiUpdateNewAuthorization | ApiUpdateGroupInvitePrivacyForbidden |
   ApiUpdateViewForumAsMessages | ApiUpdateSavedDialogPinned | ApiUpdatePinnedSavedDialogIds | ApiUpdateChatLastMessage |
   ApiUpdateDeleteSavedHistory | ApiUpdatePremiumFloodWait | ApiUpdateStarsBalance | ApiUpdateStarGiftAuctionState

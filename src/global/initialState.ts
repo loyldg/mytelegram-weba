@@ -4,6 +4,7 @@ import { LeftColumnContent, NewChatMembersProgress, SettingsScreens } from '../t
 
 import {
   ANIMATION_LEVEL_DEFAULT,
+  ANIMATION_LEVEL_MIN,
   DEFAULT_GIFT_PROFILE_FILTER_OPTIONS,
   DEFAULT_MESSAGE_TEXT_SIZE_PX,
   DEFAULT_PLAYBACK_RATE,
@@ -13,6 +14,7 @@ import {
   INSTANT_VIEW_FONT_SIZE_ADJUST_DEFAULT,
   IOS_DEFAULT_MESSAGE_TEXT_SIZE_PX,
   MACOS_DEFAULT_MESSAGE_TEXT_SIZE_PX,
+  NOTIFICATION_MAX_VOLUME,
 } from '../config';
 import { IS_IOS, IS_MAC_OS } from '../util/browser/windowEnvironment';
 import { getDefaultPatternColor } from '../util/wallpaper';
@@ -25,6 +27,7 @@ export const INITIAL_PERFORMANCE_STATE_MAX: PerformanceType = {
   autoplayVideos: true,
   contextMenuAnimations: true,
   contextMenuBlur: true,
+  glassEffect: true,
   loopAnimatedStickers: true,
   mediaViewerAnimations: true,
   messageComposerAnimations: true,
@@ -34,7 +37,6 @@ export const INITIAL_PERFORMANCE_STATE_MAX: PerformanceType = {
   rightColumnAnimations: true,
   stickerEffects: true,
   storyRibbonAnimations: true,
-  snapEffect: true,
   textStreaming: true,
 };
 
@@ -44,6 +46,7 @@ export const INITIAL_PERFORMANCE_STATE_MED: PerformanceType = {
   autoplayVideos: true,
   contextMenuAnimations: true,
   contextMenuBlur: true,
+  glassEffect: true,
   loopAnimatedStickers: true,
   mediaViewerAnimations: true,
   messageComposerAnimations: true,
@@ -53,7 +56,6 @@ export const INITIAL_PERFORMANCE_STATE_MED: PerformanceType = {
   rightColumnAnimations: false,
   stickerEffects: true,
   storyRibbonAnimations: true,
-  snapEffect: false,
   textStreaming: true,
 };
 
@@ -63,6 +65,7 @@ export const INITIAL_PERFORMANCE_STATE_MIN: PerformanceType = {
   autoplayVideos: false,
   contextMenuAnimations: false,
   contextMenuBlur: false,
+  glassEffect: false,
   loopAnimatedStickers: false,
   mediaViewerAnimations: false,
   messageComposerAnimations: false,
@@ -72,11 +75,12 @@ export const INITIAL_PERFORMANCE_STATE_MIN: PerformanceType = {
   rightColumnAnimations: false,
   stickerEffects: false,
   storyRibbonAnimations: false,
-  snapEffect: false,
   textStreaming: false,
 };
 
-export const SHARED_STATE_CACHE_VERSION = 2;
+export const SHARED_STATE_CACHE_VERSION = 7;
+
+const PREFERS_REDUCED_MOTION = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
 export const INITIAL_SHARED_STATE: SharedState = {
   cacheVersion: SHARED_STATE_CACHE_VERSION,
@@ -97,11 +101,12 @@ export const INITIAL_SHARED_STATE: SharedState = {
       ? IOS_DEFAULT_MESSAGE_TEXT_SIZE_PX
       : (IS_MAC_OS ? MACOS_DEFAULT_MESSAGE_TEXT_SIZE_PX : DEFAULT_MESSAGE_TEXT_SIZE_PX),
     instantViewFontSizeAdjust: INSTANT_VIEW_FONT_SIZE_ADJUST_DEFAULT,
-    animationLevel: ANIMATION_LEVEL_DEFAULT,
+    animationLevel: PREFERS_REDUCED_MOTION ? ANIMATION_LEVEL_MIN : ANIMATION_LEVEL_DEFAULT,
     foldersPosition: FOLDERS_POSITION_DEFAULT,
     messageSendKeyCombo: 'enter',
+    keyboardShortcuts: {},
     shouldReplaceTextShortcuts: true,
-    performance: INITIAL_PERFORMANCE_STATE_MAX,
+    performance: PREFERS_REDUCED_MOTION ? INITIAL_PERFORMANCE_STATE_MIN : INITIAL_PERFORMANCE_STATE_MED,
     shouldSkipBrowserCloseConfirmation: false,
     language: 'en',
     timeFormat: '24h',
@@ -116,9 +121,11 @@ export const INITIAL_SHARED_STATE: SharedState = {
 };
 
 export const INITIAL_GLOBAL_STATE: GlobalState = {
-  cacheVersion: 8,
+  cacheVersion: 9,
   isInited: true,
   attachMenu: { bots: {} },
+  messageWidgetStorage: {},
+  aiChatStyleByChatId: {},
   passcode: {},
   twoFaSettings: {},
   isAppUpdateAvailable: false,
@@ -319,9 +326,10 @@ export const INITIAL_GLOBAL_STATE: GlobalState = {
       canAutoLoadFileInChannels: false,
       autoLoadFileMaxSizeMb: 10,
       hasWebNotifications: true,
-      hasPushNotifications: true,
+      hasPushNotifications: false,
+      shouldShowPushPreviewsWhenLocked: false,
       shouldNotifyAboutPinnedMessages: true,
-      notificationSoundVolume: 5,
+      notificationSoundVolume: NOTIFICATION_MAX_VOLUME / 2,
       shouldSuggestStickers: true,
       shouldSuggestCustomEmoji: true,
       shouldPaidMessageAutoApprove: false,

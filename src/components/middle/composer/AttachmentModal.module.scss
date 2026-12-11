@@ -1,17 +1,15 @@
 .root {
   --border-radius-default: 0.625rem;
 
-  // The Media Editor renders in its own portal and fully covers this modal while open. Hide the
-  // modal's backdrop and dialog so they don't show behind the editor's fade-in transition.
   &.editorActive {
     pointer-events: none;
-    opacity: 0;
   }
 
   :global {
     .modal-dialog {
+      --modal-surface-color: var(--color-background-secondary);
+
       max-width: 26.25rem;
-      background-color: var(--color-background-secondary);
 
       @media (max-width: 600px) {
         max-height: 100%;
@@ -108,13 +106,19 @@
   &.asFile {
     gap: 0;
     padding-block: 0.5rem;
-    background-color: var(--color-background);
-    box-shadow: 0 1px 4px rgba(0, 0, 0, 0.05);
+    background-color: var(--color-island);
+    box-shadow: var(--shadow-island);
   }
 
   @media (max-width: 600px) {
     max-height: 80vh;
   }
+}
+
+.gifSeparateHint {
+  margin: 0.5rem 1.5rem 0;
+  font-size: 0.875rem;
+  color: var(--color-text-secondary);
 }
 
 .caption-wrapper {
@@ -125,13 +129,13 @@
   padding-inline-start: 0.5rem;
   border-radius: 1.5rem;
 
-  background-color: var(--color-background);
-  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.05);
+  background-color: var(--color-island);
+  box-shadow: var(--shadow-island);
 
   transition: border-color 250ms ease-in-out;
 
   :global(.form-control) {
-    background: var(--color-background);
+    background: transparent;
   }
 }
 

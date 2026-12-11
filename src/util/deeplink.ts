@@ -9,6 +9,7 @@ import { LeftColumnContent } from '../types';
 import {
   API_CHAT_TYPES, RE_TG_LINK, TON_CURRENCY_CODE, WALLET_BOT_USERNAME,
 } from '../config';
+import { selectTabState } from '../global/selectors/tabs';
 import { IS_BAD_URL_PARSER } from './browser/globalEnvironment';
 import { RE_TON_TRANSFER_LINK, tryParseDeepLink } from './deepLinkParser';
 import { parseTonTransferLink } from './tonAddress';
@@ -39,7 +40,7 @@ export const processDeepLink = (url: string, linkContext?: LinkContext): boolean
   const transferLink = parseTonTransferLink(url);
 
   if (transferLink) {
-    if (!isWalletAvailable) return true;
+    if (!isWalletAvailable || selectTabState(getGlobal()).walletModal) return true;
 
     actions.openWalletModal({
       initialRecipient: transferLink.address ?? '',
@@ -111,9 +112,22 @@ export const processDeepLink = (url: string, linkContext?: LinkContext): boolean
           choose,
           originalParts: [parsedLink.username, parsedLink.appName],
           isDirect: parsedLink.isDirect,
+          noPaidMessagesToken: parsedLink.noPaidMessagesToken,
         });
         return true;
       }
+      case 'groupCallLink':
+        actions.joinVoiceChatByLink({
+          username: parsedLink.username,
+          inviteHash: parsedLink.inviteHash,
+        });
+        return true;
+      case 'contactLink':
+        actions.openChatByContactToken({
+          token: parsedLink.token,
+          noPaidMessagesToken: parsedLink.noPaidMessagesToken,
+        });
+        return true;
       case 'privateChannelLink': {
         actions.openPrivateChannel({
           id: parsedLink.channelId,
@@ -203,6 +217,9 @@ export const processDeepLink = (url: string, linkContext?: LinkContext): boolean
           suggestedUsername: parsedLink.username,
         });
         return true;
+      case 'botInviteLink':
+        if (parsedLink.username) actions.openBotInviteModal({ username: parsedLink.username });
+        return true;
       default:
         break;
     }
@@ -228,7 +245,6 @@ export const processDeepLink = (url: string, linkContext?: LinkContext): boolean
     openChatByUsername,
     openChatByPhoneNumber,
     openStickerSet,
-    joinVoiceChatByLink,
     openInvoice,
     openChatWithDraft,
     checkChatlistInvite,
@@ -240,8 +256,8 @@ export const processDeepLink = (url: string, linkContext?: LinkContext): boolean
   switch (method) {
     case 'resolve': {
       const {
-        domain, phone, post, comment, voicechat, livestream, start, startattach, attach, thread, topic,
-        appname, startapp, mode, story, text,
+        domain, phone, post, comment, start, startattach, attach, thread, topic,
+        appname, startapp, mode, story, text, free,
       } = params;
 
       const threadId = Number(thread) || Number(topic) || undefined;
@@ -255,17 +271,16 @@ export const processDeepLink = (url: string, linkContext?: LinkContext): boolean
             originalParts: [domain, appname],
             text,
           });
-        } else if (params.hasOwnProperty('voicechat') || params.hasOwnProperty('livestream')) {
-          joinVoiceChatByLink({
-            username: domain,
-            inviteHash: voicechat || livestream,
-          });
         } else if (phone) {
+          const phoneNumber = phone.match(/^[+ ]?(\d+)$/)?.[1];
+          if (!phoneNumber) return false;
+
           openChatByPhoneNumber({
-            phoneNumber: phone,
+            phoneNumber,
             startAttach: startattach,
             attach,
             text,
+            noPaidMessagesToken: free || undefined,
           });
         } else if (story) {
           openStoryViewerByUsername({ username: domain, storyId: Number(story) });
@@ -358,8 +373,18 @@ export const processDeepLink = (url: string, linkContext?: LinkContext): boolean
 };
 
 export function formatShareText(url?: string, text?: string, title?: string): ApiFormattedText {
-  return {
+  return buildLinkDraft({
     text: [url, title, text].filter(Boolean).join('\n'),
+  });
+}
+
+export function buildLinkDraft(draft: ApiFormattedText): ApiFormattedText {
+  if (!draft.text.startsWith('@')) return draft;
+
+  return {
+    ...draft,
+    text: ` ${draft.text}`,
+    entities: draft.entities?.map((entity) => ({ ...entity, offset: entity.offset + 1 })),
   };
 }
 

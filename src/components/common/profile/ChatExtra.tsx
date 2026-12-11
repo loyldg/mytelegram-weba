@@ -22,14 +22,18 @@ import {
   getChatLink,
   getHasAdminRight,
   getMainUsername,
+  getUserFullName,
   isChatAdmin,
   isChatChannel,
+  isUserBot,
   isUserRightBanned,
 } from '../../../global/helpers';
 import { getIsChatMuted } from '../../../global/helpers/notifications';
 import { getPeerTitle } from '../../../global/helpers/peers';
 import {
   selectBotAppPermissions,
+  selectBotInviteOwner,
+  selectBotInviter,
   selectChat,
   selectChatFullInfo,
   selectCurrentMessageList,
@@ -101,6 +105,9 @@ type StateProps = {
   botAppPermissions?: BotAppPermissions;
   botVerification?: ApiBotVerification;
   botManager?: ApiUser;
+  botInviter?: ApiUser;
+  botInviteOwner?: ApiUser;
+  canInviteToBot?: boolean;
   canViewSubscribers?: boolean;
 };
 
@@ -133,6 +140,9 @@ const ChatExtra = ({
   botAppPermissions,
   botVerification,
   botManager,
+  botInviter,
+  botInviteOwner,
+  canInviteToBot,
   className,
   style,
   isInSettings,
@@ -149,9 +159,11 @@ const ChatExtra = ({
     requestMainWebView,
     toggleUserEmojiStatusPermission,
     toggleUserLocationPermission,
+    toggleUserMediaPermission,
     requestNextManagementScreen,
     openQrCodeModal,
     openChatWithInfo,
+    openBotInviteModal,
   } = getActions();
 
   const {
@@ -268,6 +280,16 @@ const ChatExtra = ({
     toggleUserLocationPermission({ botId: user.id, isAccessGranted: !botAppPermissions?.geolocation });
   });
 
+  const handleCameraPermissionChange = useLastCallback(() => {
+    if (!user) return;
+    toggleUserMediaPermission({ botId: user.id, kind: 'camera', isAccessGranted: !botAppPermissions?.camera });
+  });
+
+  const handleMicrophonePermissionChange = useLastCallback(() => {
+    if (!user) return;
+    toggleUserMediaPermission({ botId: user.id, kind: 'microphone', isAccessGranted: !botAppPermissions?.microphone });
+  });
+
   const handleOpenSavedDialog = useLastCallback(() => {
     openSavedDialog({ chatId: chatOrUserId });
   });
@@ -322,6 +344,18 @@ const ChatExtra = ({
 
   const handleBotManagerClick = useLastCallback(() => {
     openChatWithInfo({ id: botManager!.id });
+  });
+
+  const handleBotInviterClick = useLastCallback(() => {
+    openChatWithInfo({ id: botInviter!.id });
+  });
+
+  const handleBotInviteOwnerClick = useLastCallback(() => {
+    openChatWithInfo({ id: botInviteOwner!.id });
+  });
+
+  const handleInviteToBot = useLastCallback(() => {
+    openBotInviteModal({ botId: user!.id });
   });
 
   const handleOpenApp = useLastCallback(() => {
@@ -647,6 +681,40 @@ const ChatExtra = ({
             />
           </ListItem>
         )}
+        {botAppPermissions?.camera !== undefined && (
+          <ListItem
+            icon="camera"
+            iconBg="blue"
+            className={styles.botCamera}
+            narrow
+            ripple
+            onClick={handleCameraPermissionChange}
+            style={createVtnStyle('botCamera')}
+          >
+            <span>{lang('BotProfilePermissionCamera')}</span>
+            <Switch
+              checked={Boolean(botAppPermissions?.camera)}
+              className={styles.switch}
+            />
+          </ListItem>
+        )}
+        {botAppPermissions?.microphone !== undefined && (
+          <ListItem
+            icon="microphone"
+            iconBg="red"
+            className={styles.botMicrophone}
+            narrow
+            ripple
+            onClick={handleMicrophonePermissionChange}
+            style={createVtnStyle('botMicrophone')}
+          >
+            <span>{lang('BotProfilePermissionMicrophone')}</span>
+            <Switch
+              checked={Boolean(botAppPermissions?.microphone)}
+              className={styles.switch}
+            />
+          </ListItem>
+        )}
         {canViewSubscribers && (
           <ListItem
             icon="group-filled"
@@ -662,6 +730,19 @@ const ChatExtra = ({
             <span className="subtitle">{lang.number(chat?.membersCount || 0)}</span>
           </ListItem>
         )}
+        {canInviteToBot && !isTopicInfo && (
+          <ListItem
+            icon="add-user-filled"
+            iconBg="orange"
+            className={styles.botInvite}
+            narrow
+            ripple
+            onClick={handleInviteToBot}
+            style={createVtnStyle('botInvite')}
+          >
+            <span>{lang('BotInviteToBot')}</span>
+          </ListItem>
+        )}
         {botVerification && (
           <div className={styles.botVerificationSection} style={createVtnStyle('botVerification')}>
             <CustomEmoji
@@ -669,11 +750,41 @@ const ChatExtra = ({
               documentId={botVerification.iconId}
               size={BOT_VERIFICATION_ICON_SIZE}
             />
-            {botVerification.description}
+            {renderText(botVerification.description, ['links', 'emoji'])}
           </div>
         )}
       </Island>
       {botManager && renderBotManager(botManager)}
+      {(botInviter || botInviteOwner) && !isTopicInfo && (
+        <IslandDescription
+          className={styles.botInviteInfo}
+          style={createVtnStyle('botInviteInfo')}
+          dir={lang.isRtl ? 'rtl' : undefined}
+        >
+          {botInviter && (
+            <div>
+              {lang('ProfileBotInvitedBy', {
+                user: (
+                  <Link isPrimary onClick={handleBotInviterClick}>
+                    {getUserFullName(lang, botInviter)}
+                  </Link>
+                ),
+              }, { withNodes: true })}
+            </div>
+          )}
+          {botInviteOwner && (
+            <div>
+              {lang('ProfileBotCurrentOwner', {
+                owner: (
+                  <Link isPrimary onClick={handleBotInviteOwnerClick}>
+                    {getUserFullName(lang, botInviteOwner)}
+                  </Link>
+                ),
+              }, { withNodes: true })}
+            </div>
+          )}
+        </IslandDescription>
+      )}
     </div>
   );
 
@@ -681,7 +792,11 @@ const ChatExtra = ({
     const username = getMainUsername(manager);
 
     return (
-      <IslandDescription className={styles.botManager} style={createVtnStyle('botManager')}>
+      <IslandDescription
+        className={styles.botManager}
+        style={createVtnStyle('botManager')}
+        dir={lang.isRtl ? 'rtl' : undefined}
+      >
         <Icon name="code" className={styles.botManagerIcon} />
         {lang('ProfileBotManagedBy', {
           bot: (
@@ -712,6 +827,9 @@ export default memo(withGlobal<OwnProps>(
 
     const botVerification = userFullInfo?.botVerification || chatFullInfo?.botVerification;
     const botManager = userFullInfo?.botManagerId ? selectUser(global, userFullInfo.botManagerId) : undefined;
+    const botInviter = user && !isSavedDialog ? selectBotInviter(global, user.id) : undefined;
+    const botInviteOwner = user && !isSavedDialog ? selectBotInviteOwner(global, user.id) : undefined;
+    const canInviteToBot = Boolean(user && isUserBot(user) && user.canEditBot && !isSavedDialog);
 
     const chatInviteLink = chatFullInfo?.inviteLink;
     const description = userFullInfo?.bio || chatFullInfo?.about;
@@ -750,6 +868,9 @@ export default memo(withGlobal<OwnProps>(
       isBotCanManageEmojiStatus: userFullInfo?.isBotCanManageEmojiStatus,
       botVerification,
       botManager,
+      botInviter,
+      botInviteOwner,
+      canInviteToBot,
       canViewSubscribers,
     };
   },

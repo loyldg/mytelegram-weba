@@ -1,5 +1,4 @@
 export { default as MediaViewer } from '../components/mediaViewer/MediaViewer';
-export { default as StoryViewer } from '../components/story/StoryViewer';
 
 export { default as ForwardRecipientPicker } from '../components/main/ForwardRecipientPicker';
 export { default as DraftRecipientPicker } from '../components/main/DraftRecipientPicker';
@@ -34,6 +33,7 @@ export { default as AboutMonetizationModal } from '../components/common/AboutMon
 export { default as VerificationMonetizationModal } from '../components/common/VerificationMonetizationModal';
 export { default as EmojiStatusAccessModal } from '../components/modals/emojiStatusAccess/EmojiStatusAccessModal';
 export { default as LocationAccessModal } from '../components/modals/locationAccess/LocationAccessModal';
+export { default as MediaAccessModal } from '../components/modals/mediaAccess/MediaAccessModal';
 export { default as ReportAdModal } from '../components/modals/reportAd/ReportAdModal';
 export { default as ReportModal } from '../components/modals/reportModal/ReportModal';
 export { default as PreparedMessageModal } from '../components/modals/preparedMessage/PreparedMessageModal';
@@ -45,6 +45,7 @@ export { default as SuggestedPostApprovalModal }
 export { default as CalendarModal } from '../components/common/CalendarModal';
 export { default as DeleteMessageModal } from '../components/common/DeleteMessageModal';
 export { default as DeleteMemberModal } from '../components/modals/deleteMember/DeleteMemberModal';
+export { default as JoinGroupCallModal } from '../components/modals/joinGroupCall/JoinGroupCallModal';
 export { default as PinMessageModal } from '../components/common/PinMessageModal';
 export { default as UnpinAllMessagesModal } from '../components/common/UnpinAllMessagesModal';
 export { default as SeenByModal } from '../components/common/SeenByModal';
@@ -82,6 +83,7 @@ export { default as LanguageModal } from '../components/modals/language/Language
 
 export { default as AttachmentModal } from '../components/middle/composer/AttachmentModal';
 export { default as MediaEditor } from '../components/ui/mediaEditor/MediaEditor';
+export { default as EditedVideoPreview } from '../components/ui/mediaEditor/EditedVideoPreview';
 export { default as PollModal } from '../components/modals/poll/PollModal';
 export { default as MusicPickerModal } from '../components/modals/musicPicker/MusicPickerModal';
 export { default as ToDoListModal } from '../components/middle/composer/ToDoListModal';
@@ -116,6 +118,8 @@ export { default as FrozenAccountModal } from '../components/modals/frozenAccoun
 export { default as ProfileRatingModal } from '../components/modals/profileRating/ProfileRatingModal';
 export { default as DisableSharingAboutModal } from '../components/modals/disableSharing/DisableSharingAboutModal';
 export { default as AutoDeleteTimerModal } from '../components/modals/autoDeleteTimer/AutoDeleteTimerModal';
+export { default as SettingsConfirmationModal }
+  from '../components/modals/settingsConfirmation/SettingsConfirmationModal';
 export { default as EditRankModal } from '../components/modals/rank/EditRankModal';
 export { default as RankModal } from '../components/modals/rank/RankModal';
 export { default as QuickPreviewModal } from '../components/modals/quickPreview/QuickPreviewModal';
@@ -125,4 +129,5 @@ export { default as TwoFaCheckModal } from '../components/modals/twoFaCheck/TwoF
 export { default as QuickChatPickerModal } from '../components/modals/quickChatPicker/QuickChatPickerModal';
 export { default as RequestPeerModal } from '../components/modals/requestPeer/RequestPeerModal';
 export { default as BotCreationModal } from '../components/modals/botCreation/BotCreationModal';
+export { default as BotInviteModal } from '../components/modals/botInvite/BotInviteModal';
 export { default as CocoonModal } from '../components/modals/cocoon/CocoonModal';

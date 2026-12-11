@@ -12,7 +12,7 @@ import {
 } from '../../../global/selectors';
 import buildClassName from '../../../util/buildClassName';
 import { formatStarsAsIcon } from '../../../util/localization/format';
-import { formatInteger } from '../../../util/textFormat';
+import { formatInteger } from '../../../util/text/textFormat';
 import renderText from '../../common/helpers/renderText';
 
 import useFlag from '../../../hooks/useFlag';
@@ -32,7 +32,7 @@ import PaidMediaThumb from './transaction/PaidMediaThumb';
 
 import styles from './StarsBalanceModal.module.scss';
 
-import StarsBackground from '../../../assets/stars-bg.png';
+import StarsBackground from '../../../assets/stars-bg.svg';
 
 export type OwnProps = {
   modal: TabState['starsPayment'];
@@ -60,6 +60,7 @@ const StarPaymentModal = ({
   const renderingModal = modal || prevModal;
 
   const { form, subscriptionInfo } = renderingModal || {};
+  const formId = form?.formId || subscriptionInfo?.subscriptionFormId;
   const amount = form?.invoice?.totalAmount || subscriptionInfo?.subscriptionPricing?.amount;
   const isBotSubscription = Boolean(form?.invoice.subscriptionPeriod);
   const canShowPeerItem = !subscriptionInfo?.subscriptionPricing;
@@ -69,10 +70,8 @@ const StarPaymentModal = ({
   const lang = useLang();
 
   useEffect(() => {
-    if (!isOpen) {
-      unmarkLoading();
-    }
-  }, [isOpen]);
+    unmarkLoading();
+  }, [isOpen, formId]);
 
   const descriptionText = useMemo(() => {
     if (!renderingModal?.inputInvoice) {
@@ -163,7 +162,7 @@ const StarPaymentModal = ({
       return;
     }
 
-    sendStarPaymentForm({});
+    sendStarPaymentForm({ formId });
     markLoading();
   });
 

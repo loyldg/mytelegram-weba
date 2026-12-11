@@ -5,7 +5,7 @@ import type {
 import type { BotAppPermissions } from '../../types';
 import type { GlobalState } from '../types';
 
-import { isUserBot } from '../helpers';
+import { isDeletedUser, isUserBot } from '../helpers';
 
 export function selectUser<T extends GlobalState>(global: T, userId: string): ApiUser | undefined {
   return global.users.byId[userId];
@@ -35,11 +35,29 @@ export function selectIsUserBlocked<T extends GlobalState>(global: T, userId: st
   return selectUserFullInfo(global, userId)?.isBlocked;
 }
 
+export function selectBotInviter<T extends GlobalState>(global: T, botId: string) {
+  const inviterId = selectUserFullInfo(global, botId)?.settings?.botInviterId;
+  const inviter = inviterId ? selectUser(global, inviterId) : undefined;
+  return inviter && !isDeletedUser(inviter) ? inviter : undefined;
+}
+
+export function selectBotInviteOwner<T extends GlobalState>(global: T, botId: string) {
+  const { botInviterId, botOwnerId } = selectUserFullInfo(global, botId)?.settings || {};
+  if (!botOwnerId || botOwnerId === botInviterId) return undefined;
+
+  const owner = selectUser(global, botOwnerId);
+  return owner && !isDeletedUser(owner) ? owner : undefined;
+}
+
 export function selectIsUserChatProtected<T extends GlobalState>(global: T, userId: string) {
   const fullInfo = selectUserFullInfo(global, userId);
   if (!fullInfo) return undefined;
 
   return Boolean(fullInfo.noForwardsMyEnabled || fullInfo.noForwardsPeerEnabled);
+}
+
+export function selectCurrentUserId<T extends GlobalState>(global: T) {
+  return global.currentUserId;
 }
 
 export function selectIsCurrentUserPremium<T extends GlobalState>(global: T) {

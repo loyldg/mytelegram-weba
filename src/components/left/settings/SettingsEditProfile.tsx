@@ -3,21 +3,23 @@ import {
 } from '../../../lib/teact/teact';
 import { getActions, withGlobal } from '../../../global';
 
-import type { ApiBirthday, ApiMessage, ApiUsername } from '../../../api/types';
+import type {
+  ApiAvatarUpload, ApiBirthday, ApiMessage, ApiPhoto, ApiUsername,
+} from '../../../api/types';
 import type { GlobalState } from '../../../global/types';
-import { ApiMediaFormat } from '../../../api/types';
 import { ProfileEditProgress, SettingsScreens } from '../../../types';
 
-import { PURCHASE_USERNAME, TME_LINK_PREFIX, USERNAME_PURCHASE_ERROR } from '../../../config';
+import { PURCHASE_USERNAME, USERNAME_PURCHASE_ERROR } from '../../../config';
 import { getChatAvatarHash } from '../../../global/helpers';
 import { filterPeersByQuery } from '../../../global/helpers/peers';
 import {
-  selectChat, selectChatMessage, selectTabState, selectUser, selectUserFullInfo,
+  selectChat, selectChatMessage, selectPeerAvatarPhoto, selectTabState, selectUser, selectUserFullInfo,
 } from '../../../global/selectors';
 import { selectCurrentLimit } from '../../../global/selectors/limits';
 import { formatDateTime } from '../../../util/localization/dateFormat';
 import { NEXT_ARROW_REPLACEMENT } from '../../../util/localization/format';
 import { throttle } from '../../../util/schedulers';
+import formatUsername from '../../common/helpers/formatUsername';
 import renderText from '../../common/helpers/renderText';
 import { ChatAnimationTypes } from '../main/hooks';
 
@@ -27,7 +29,6 @@ import useFlag from '../../../hooks/useFlag';
 import useHistoryBack from '../../../hooks/useHistoryBack';
 import useLang from '../../../hooks/useLang';
 import useLastCallback from '../../../hooks/useLastCallback';
-import useMedia from '../../../hooks/useMedia';
 import usePreviousDeprecated from '../../../hooks/usePreviousDeprecated';
 
 import ManageUsernames from '../../common/ManageUsernames';
@@ -35,13 +36,13 @@ import ChatOrUserPicker from '../../common/pickers/ChatOrUserPicker';
 import SafeLink from '../../common/SafeLink';
 import UsernameInput from '../../common/UsernameInput';
 import Island, { IslandDescription, IslandOutside, IslandTitle } from '../../gili/layout/Island';
+import Row, { RowDividerInset, RowIcon } from '../../gili/layout/Row';
 import Surface from '../../gili/layout/Surface';
 import AvatarEditable from '../../ui/AvatarEditable';
 import Button from '../../ui/Button';
 import FloatingActionButton from '../../ui/FloatingActionButton';
 import InputText from '../../ui/InputText';
 import Link from '../../ui/Link';
-import ListItem from '../../ui/ListItem';
 import TextArea from '../../ui/TextArea';
 import Chat from '../main/Chat';
 
@@ -54,6 +55,7 @@ type OwnProps = {
 
 type StateProps = {
   currentAvatarHash?: string;
+  currentAvatarPhoto?: ApiPhoto;
   currentFirstName?: string;
   currentLastName?: string;
   currentBirthday?: ApiBirthday;
@@ -77,6 +79,7 @@ const ERROR_FIRST_NAME_MISSING = 'EditProfileNoFirstName';
 const SettingsEditProfile = ({
   isActive,
   currentAvatarHash,
+  currentAvatarPhoto,
   currentFirstName,
   currentLastName,
   currentBirthday,
@@ -111,7 +114,7 @@ const SettingsEditProfile = ({
   const [isPersonalChannelTouched, setIsPersonalChannelTouched] = useState(false);
   const [error, setError] = useState<string | undefined>();
 
-  const [photo, setPhoto] = useState<File | undefined>();
+  const [photo, setPhoto] = useState<ApiAvatarUpload | undefined>();
   const [firstName, setFirstName] = useState(currentFirstName || '');
   const [lastName, setLastName] = useState(currentLastName || '');
   const [bio, setBio] = useState(currentBio || '');
@@ -132,8 +135,6 @@ const SettingsEditProfile = ({
     undefined,
     !currentPersonalChannelId,
   );
-
-  const currentAvatarBlobUrl = useMedia(currentAvatarHash, false, ApiMediaFormat.BlobUrl);
 
   const isLoading = progress === ProfileEditProgress.InProgress;
   const isUsernameError = editableUsername === false;
@@ -183,7 +184,7 @@ const SettingsEditProfile = ({
 
   useEffect(() => {
     setPhoto(undefined);
-  }, [currentAvatarBlobUrl]);
+  }, [currentAvatarHash]);
 
   useEffect(() => {
     setFirstName(currentFirstName || '');
@@ -203,6 +204,7 @@ const SettingsEditProfile = ({
 
   useEffect(() => {
     if (progress === ProfileEditProgress.Complete) {
+      setPhoto(undefined);
       setIsProfileFieldsTouched(false);
       setIsPersonalChannelTouched(false);
       setIsUsernameTouched(false);
@@ -222,7 +224,7 @@ const SettingsEditProfile = ({
     return formatDateTime(lang, date, { date: 'long', includeYear: false });
   }, [currentBirthday, lang]);
 
-  const handlePhotoChange = useLastCallback((newPhoto: File) => {
+  const handlePhotoChange = useLastCallback((newPhoto: ApiAvatarUpload) => {
     setPhoto(newPhoto);
   });
 
@@ -303,6 +305,13 @@ const SettingsEditProfile = ({
     });
   });
 
+  const handleNameKeyDown = useLastCallback((e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.key !== 'Enter' || e.isComposing || !isSaveButtonShown || isLoading) return;
+
+    e.preventDefault();
+    handleProfileSave();
+  });
+
   const personalChannelPickerFooter = useMemo(() => {
     if (!personalChannelId) return undefined;
 
@@ -320,12 +329,10 @@ const SettingsEditProfile = ({
   }, [handlePersonalChannelRemove, lang, personalChannelId]);
 
   function renderPurchaseLink() {
-    const purchaseInfoLink = `${TME_LINK_PREFIX}${PURCHASE_USERNAME}`;
-
     return (
       <IslandDescription dir={lang.isRtl ? 'rtl' : undefined}>
         {lang('UsernamePurchaseAvailable', {
-          link: <SafeLink url={purchaseInfoLink} text={`@${PURCHASE_USERNAME}`} />,
+          link: <SafeLink url={formatUsername(PURCHASE_USERNAME, true)} text={formatUsername(PURCHASE_USERNAME)} />,
         }, { withNodes: true, withMarkdown: true })}
       </IslandDescription>
     );
@@ -336,10 +343,12 @@ const SettingsEditProfile = ({
       <Surface scrollable className="settings-content no-border">
         <IslandOutside className="settings-content-header">
           <AvatarEditable
-            currentAvatarBlobUrl={currentAvatarBlobUrl}
+            isOwn
+            currentAvatarHash={currentAvatarHash}
+            currentAvatarPhoto={currentAvatarPhoto}
             onChange={handlePhotoChange}
             title={lang('AriaSettingsEditProfilePhoto')}
-            disabled={isLoading}
+            isLoading={isLoading}
           />
         </IslandOutside>
         <Island>
@@ -347,6 +356,7 @@ const SettingsEditProfile = ({
             <InputText
               value={firstName}
               onChange={handleFirstNameChange}
+              onKeyDown={handleNameKeyDown}
               label={lang('FirstName')}
               disabled={isLoading}
               error={error === ERROR_FIRST_NAME_MISSING ? lang(ERROR_FIRST_NAME_MISSING) : undefined}
@@ -354,6 +364,7 @@ const SettingsEditProfile = ({
             <InputText
               value={lastName}
               onChange={handleLastNameChange}
+              onKeyDown={handleNameKeyDown}
               label={lang('LastName')}
               disabled={isLoading}
             />
@@ -372,17 +383,15 @@ const SettingsEditProfile = ({
         </IslandDescription>
 
         <Island>
-          <ListItem
-            icon="birthday-filled"
-            iconBg="purple"
-            narrow
-            rightElement={formattedBirthday ?
+          <Row
+            before={<RowIcon name="birthday-filled" color="purple" />}
+            title={lang('SettingsBirthday')}
+            after={formattedBirthday ?
               <span className="settings-birthday-date">{formattedBirthday}</span>
               : undefined}
+            dividerInset={RowDividerInset.IconCompact}
             onClick={handleBirthdayClick}
-          >
-            <span className="flex-grow">{lang('SettingsBirthday')}</span>
-          </ListItem>
+          />
         </Island>
         <IslandDescription dir={lang.isRtl ? 'rtl' : undefined}>
           {lang('BirthdayPrivacySuggestion', {
@@ -415,10 +424,7 @@ const SettingsEditProfile = ({
           <IslandDescription dir={lang.isRtl ? 'rtl' : undefined}>
             {lang('UsernameLink')}
             <br />
-            <span className="username-link">
-              {TME_LINK_PREFIX}
-              {editableUsername}
-            </span>
+            <span className="username-link">{formatUsername(editableUsername, true)}</span>
           </IslandDescription>
         )}
 
@@ -447,17 +453,14 @@ const SettingsEditProfile = ({
               />
             </div>
           ) : (
-            <ListItem
-              icon="megaphone-filled"
-              iconBg="orange"
-              multiline
-              narrow
+            <Row
+              before={<RowIcon name="megaphone-filled" color="orange" />}
+              title={lang('PersonalChannelTitle')}
+              subtitle={lang('PersonalChannelAddHint')}
+              dividerInset={RowDividerInset.IconCompact}
               disabled={personalChannelIds === undefined}
               onClick={handlePersonalChannelPickerOpen}
-            >
-              <span className="title">{lang('PersonalChannelTitle')}</span>
-              <span className="subtitle">{lang('PersonalChannelAddHint')}</span>
-            </ListItem>
+            />
           )}
         </Island>
         <IslandDescription dir={lang.isRtl ? 'rtl' : undefined}>
@@ -514,6 +517,7 @@ export default memo(withGlobal<OwnProps>(
 
     return {
       currentAvatarHash,
+      currentAvatarPhoto: currentUserId ? selectPeerAvatarPhoto(global, currentUserId) : undefined,
       currentFirstName,
       currentLastName,
       currentBirthday: currentUserFullInfo?.birthday,

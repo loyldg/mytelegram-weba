@@ -17,6 +17,7 @@ import useAppLayout from '../../hooks/useAppLayout';
 import useCurrentTimeSignal from '../../hooks/useCurrentTimeSignal';
 import useDerivedState from '../../hooks/useDerivedState';
 import useFlag from '../../hooks/useFlag';
+import useKeyboardShortcutHint from '../../hooks/useKeyboardShortcutHint';
 import useLang from '../../hooks/useLang';
 import useLastCallback from '../../hooks/useLastCallback';
 import useControlsSignal, { isMouseInsideControls, registerControlsElement } from './hooks/useControlsSignal';
@@ -95,6 +96,9 @@ const VideoPlayerControls = ({
   onSeekingChange,
 }: OwnProps) => {
   const lang = useLang();
+  const playLabel = useKeyboardShortcutHint(
+    lang(isPlaying ? 'AccActionPause' : 'AccActionPlay'), 'toggleVideoPlayback',
+  );
   const [isPlaybackMenuOpen, openPlaybackMenu, closePlaybackMenu] = useFlag();
   const [getCurrentTime] = useCurrentTimeSignal();
   const currentTime = useDerivedState(() => Math.trunc(getCurrentTime()), [getCurrentTime]);
@@ -113,7 +117,6 @@ const VideoPlayerControls = ({
   }, []);
 
   useEffect(() => {
-    if (!IS_TOUCH_ENV && !isForceMobileVersion) return undefined;
     if (!isVisible || !isPlaying || isPlaybackMenuOpen || getIsSeeking()) {
       if (closeTimeoutRef.current) window.clearTimeout(closeTimeoutRef.current);
       return undefined;
@@ -128,11 +131,19 @@ const VideoPlayerControls = ({
         setVisibility(false);
       }, HIDE_CONTROLS_TIMEOUT_MS);
     };
+    const restartHide = () => {
+      window.clearTimeout(closeTimeoutRef.current);
+      scheduleHide();
+    };
     scheduleHide();
+    if (!IS_TOUCH_ENV) window.addEventListener('mousemove', restartHide);
+    window.addEventListener('keydown', restartHide);
     return () => {
       if (closeTimeoutRef.current) window.clearTimeout(closeTimeoutRef.current);
+      window.removeEventListener('mousemove', restartHide);
+      window.removeEventListener('keydown', restartHide);
     };
-  }, [isPlaying, isVisible, setVisibility, isPlaybackMenuOpen, getIsSeeking, isForceMobileVersion]);
+  }, [isPlaying, isVisible, setVisibility, isPlaybackMenuOpen, getIsSeeking]);
 
   useLayoutEffect(() => {
     if (isVisible) {
@@ -188,7 +199,7 @@ const VideoPlayerControls = ({
       />
       <div className="buttons">
         <Button
-          ariaLabel={lang('AccActionPlay')}
+          ariaLabel={playLabel}
           size="tiny"
           ripple={!isMobile}
           color="translucent-white"

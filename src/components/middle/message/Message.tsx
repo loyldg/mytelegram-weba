@@ -14,7 +14,6 @@ import type {
   ApiAvailableEffect,
   ApiAvailableReaction,
   ApiChat,
-  ApiChatMember,
   ApiKeyboardButton,
   ApiMessage,
   ApiMessageOutgoingStatus,
@@ -32,7 +31,6 @@ import type {
 import type { ObserveFn } from '../../../hooks/useIntersectionObserver';
 import type {
   ActiveEmojiInteraction,
-  ChatTranslatedMessages,
   FocusDirection,
   IAlbum,
   IDocumentGroup,
@@ -41,6 +39,7 @@ import type {
   TextSummary,
   ThemeKey,
   ThreadId,
+  TranslatedMessage,
   TranslationTone,
 } from '../../../types';
 import type { Signal } from '../../../util/signals';
@@ -60,6 +59,7 @@ import {
   getMessageSingleCustomEmoji,
   getMessageSingleRegularEmoji,
   getMessageWebPage,
+  hasMessageMedia,
   hasMessageText,
   hasMessageTtl,
   isAnonymousForwardsChat,
@@ -71,6 +71,7 @@ import {
   isMessageLocal,
   isMessageLocalOnly,
   isMessageTranslatable,
+  isMessageUnsupported,
   isOwnMessage,
   isReplyToMessage,
   isSystemBot,
@@ -86,8 +87,9 @@ import {
   selectCanReplyToMessage,
   selectChat,
   selectChatFullInfo,
+  selectChatMember,
   selectChatMessage,
-  selectChatTranslations,
+  selectChatTranslationCacheKey,
   selectCurrentMiddleSearch,
   selectDefaultReaction,
   selectEphemeralOutgoingStatus,
@@ -104,6 +106,8 @@ import {
   selectIsMessageProtected,
   selectIsMessageSelected,
   selectMessageSummary,
+  selectMessageTranslation,
+  selectMessageTranslationCacheKey,
   selectOutgoingStatus,
   selectPeer,
   selectPeerStory,
@@ -124,6 +128,7 @@ import {
   selectUser,
 } from '../../../global/selectors';
 import {
+  selectIsChatMediaNsfw,
   selectIsMediaNsfw,
   selectMessageDownloadableMedia,
   selectMessageLastPlaybackTimestamp,
@@ -140,6 +145,7 @@ import { getMessageKey } from '../../../util/keys/messageKey';
 import { parseTranslationCacheKey } from '../../../util/keys/translationKey';
 import { getServerTime } from '../../../util/serverTime';
 import stopEvent from '../../../util/stopEvent';
+import { getRichQuoteTexts } from '../../../util/text/richQuote';
 import { isElementInViewport } from '../../../util/visibility/isElementInViewport';
 import { getStickerDimensions, REM } from '../../common/helpers/mediaDimensions';
 import renderText from '../../common/helpers/renderText';
@@ -149,6 +155,7 @@ import getSingularPaidMedia from './helpers/getSingularPaidMedia';
 
 import useAppLayout from '../../../hooks/useAppLayout';
 import useContextMenuHandlers from '../../../hooks/useContextMenuHandlers';
+import useDerivedState from '../../../hooks/useDerivedState';
 import useEffectWithPrevDeps from '../../../hooks/useEffectWithPrevDeps';
 import useEnsureMessage from '../../../hooks/useEnsureMessage';
 import useEnsureStory from '../../../hooks/useEnsureStory';
@@ -159,6 +166,7 @@ import useLastCallback from '../../../hooks/useLastCallback';
 import usePeerColor from '../../../hooks/usePeerColor';
 import usePreviousDeprecated from '../../../hooks/usePreviousDeprecated';
 import useShowTransition from '../../../hooks/useShowTransition';
+import useTextHighlight from '../../../hooks/useTextHighlight';
 import useTextLanguage from '../../../hooks/useTextLanguage';
 import useDetectChatLanguage from './hooks/useDetectChatLanguage';
 import useFocusMessageListElement from './hooks/useFocusMessageListElement';
@@ -184,7 +192,7 @@ import PeerColorWrapper from '../../common/PeerColorWrapper';
 import RankBadge from '../../common/RankBadge';
 import ReactionStaticEmoji from '../../common/reactions/ReactionStaticEmoji';
 import Sparkles from '../../common/Sparkles';
-import { animateSnap } from '../../main/visualEffects/SnapEffectContainer';
+import UnsupportedPlate from '../../common/UnsupportedPlate';
 import Button from '../../ui/Button';
 import ConfirmDialog from '../../ui/ConfirmDialog';
 import InputText from '../../ui/InputText';
@@ -217,6 +225,7 @@ import StoryMention from './StoryMention';
 import TodoList from './TodoList';
 import Video from './Video';
 import WebPage from './WebPage';
+import Widget from './Widget';
 
 import './Message.scss';
 
@@ -244,6 +253,8 @@ type OwnProps = {
   isThreadTop?: boolean;
   shouldIgnoreSendFocus?: boolean;
   isQuickPreview?: boolean;
+  // A message not sent yet (a bot's prepared message): its widget runs as a preview
+  isPreview?: boolean;
   memoFirstUnreadIdRef?: { current: number | undefined };
   getIsMessageListReady?: Signal<boolean>;
   containerRef?: ElementRef<HTMLDivElement>;
@@ -279,6 +290,8 @@ type StateProps = {
   focusDirection?: FocusDirection;
   focusedQuote?: string;
   focusedQuoteOffset?: number;
+  focusedTodoItemId?: number;
+  focusedPollOption?: string;
   noFocusHighlight?: boolean;
   scrollTargetPosition?: ScrollTargetPosition;
   isResizingContainer?: boolean;
@@ -317,9 +330,13 @@ type StateProps = {
   isTranscribing?: boolean;
   transcribedText?: string;
   isPremium: boolean;
-  senderChatMember?: ApiChatMember;
+  isSenderChatMember?: boolean;
+  isSenderAdmin?: boolean;
+  isSenderOwner?: boolean;
+  senderRank?: string;
   messageTopic?: ApiTopic;
-  chatTranslations?: ChatTranslatedMessages;
+  messageTranslation?: TranslatedMessage;
+  replyMessageTranslation?: TranslatedMessage;
   areTranslationsEnabled?: boolean;
   shouldDetectChatLanguage?: boolean;
   requestedTranslationLanguage?: string;
@@ -328,7 +345,7 @@ type StateProps = {
   withAnimatedEffects?: boolean;
   canAnimateTextStreaming?: boolean;
   webPageStory?: ApiTypeStory;
-  isConnected: boolean;
+  isConnected?: boolean;
   isLoadingComments?: boolean;
   shouldWarnAboutFiles?: boolean;
   senderBoosts?: number;
@@ -376,6 +393,7 @@ const Message = ({
   withSenderName,
   noComments,
   noReplies,
+  isPreview,
   appearanceOrder,
   isJustAdded,
   isFirstInGroup,
@@ -412,6 +430,8 @@ const Message = ({
   focusDirection,
   focusedQuote,
   focusedQuoteOffset,
+  focusedTodoItemId,
+  focusedPollOption,
   noFocusHighlight,
   scrollTargetPosition,
   isResizingContainer,
@@ -449,9 +469,13 @@ const Message = ({
   hasUnreadReaction,
   hasUnreadPollVote,
   memoFirstUnreadIdRef,
-  senderChatMember,
+  isSenderChatMember,
+  isSenderAdmin,
+  isSenderOwner,
+  senderRank,
   messageTopic,
-  chatTranslations,
+  messageTranslation,
+  replyMessageTranslation,
   areTranslationsEnabled,
   shouldDetectChatLanguage,
   requestedTranslationLanguage,
@@ -519,7 +543,6 @@ const Message = ({
   const isLocalOnly = isMessageLocalOnly(message);
 
   const [isTranscriptionHidden, setIsTranscriptionHidden] = useState(false);
-  const [isPlayingSnapAnimation, setIsPlayingSnapAnimation] = useState(false);
   const [isPlayingDeleteAnimation, setIsPlayingDeleteAnimation] = useState(false);
   const [shouldPlayEffect, requestEffect, hideEffect] = useFlag();
   const [shouldPlayDiceEffect, requestDiceEffect, hideDiceEffect] = useFlag();
@@ -534,7 +557,6 @@ const Message = ({
     isContextMenuOpen,
     contextMenuAnchor,
     contextMenuTarget,
-    isContextMenuAltKeyPressed,
     handleBeforeContextMenu,
     handleContextMenu: onContextMenu,
     handleContextMenuClose,
@@ -552,6 +574,10 @@ const Message = ({
       disableContextMenuHint();
     }
   }, [isContextMenuOpen, disableContextMenuHint]);
+
+  const contextMenuAlbumMessage = album && contextMenuTarget
+    ? album.messages.find(({ id }) => contextMenuTarget.closest(`#album-media-${getMessageHtmlId(id)}`))
+    : undefined;
 
   const noAppearanceAnimation = appearanceOrder <= 0 || message.shouldSkipTypingAnimation;
   const [isShown, markShown] = useFlag(noAppearanceAnimation);
@@ -591,7 +617,8 @@ const Message = ({
     && !isLocalOnly
     && readMetricsMessage.viewsCount !== undefined;
   const hasMessageReply = isReplyToMessage(message) && !shouldHideReply
-    && (!isEphemeralReply || Boolean(replyMessage));
+    && (!isEphemeralReply || Boolean(replyMessage))
+    && (!isInDocumentGroup || isFirstInDocumentGroup);
 
   useMessageReadMetrics({
     messageRef: ref,
@@ -610,13 +637,14 @@ const Message = ({
     voice, document, sticker, contact,
     invoice, location,
     action, game, storyData, giveaway,
-    giveawayResults, todo, dice,
+    giveawayResults, todo, dice, widget,
   } = getMessageContent(message);
 
   const withVoiceTranscription = Boolean(!isTranscriptionHidden && (isTranscriptionError || transcribedText));
 
   const hasStoryReply = Boolean(storyReplyInfo);
   const hasThread = Boolean(repliesThreadInfo) && messageListType === 'thread';
+  const isUnsupported = isMessageUnsupported(message);
   const isCustomShape = !withVoiceTranscription && getMessageCustomShape(message);
   const hasAnimatedEmoji = isCustomShape && (animatedEmoji || animatedCustomEmoji);
   const hasReactions = reactionMessage?.reactions && !areReactionsEmpty(reactionMessage.reactions);
@@ -691,6 +719,7 @@ const Message = ({
     handleSendQuickReaction,
     handleMouseLeave,
     isSwiped,
+    shouldRenderQuickReaction,
     isQuickReactionVisible,
     handleDocumentGroupMouseEnter,
   } = useOuterHandlers(
@@ -792,21 +821,15 @@ const Message = ({
   }, [isLastInList, transcribedText, withVoiceTranscription]);
 
   useEffect(() => {
-    const element = ref.current;
     const isPartialAlbumDelete = message.isInAlbum && album?.messages.some((msg) => !msg.isDeleting);
-    if (!element || isPartialAlbumDelete) return;
+    if (isPartialAlbumDelete) return;
 
     if (!message.isDeleting) {
-      setIsPlayingSnapAnimation(false);
       setIsPlayingDeleteAnimation(false);
       return;
     }
 
-    if (animateSnap(element)) {
-      setIsPlayingSnapAnimation(true);
-    } else {
-      setIsPlayingDeleteAnimation(true);
-    }
+    setIsPlayingDeleteAnimation(true);
   // eslint-disable-next-line react-hooks-static-deps/exhaustive-deps -- Synchronize animation on `isDeleting` changes
   }, [message.isDeleting]);
 
@@ -831,7 +854,6 @@ const Message = ({
     isFocused && !noFocusHighlight && 'focused',
     isForwarding && 'is-forwarding',
     isPlayingDeleteAnimation && 'is-deleting',
-    isPlayingSnapAnimation && 'is-dissolving',
     isInDocumentGroup && 'is-in-document-group',
     isAlbum && 'is-album',
     message.hasUnreadMention && 'has-unread-mention',
@@ -847,7 +869,8 @@ const Message = ({
   );
 
   const text = textMessage && getMessageContent(textMessage).text;
-  const isInvertedMedia = Boolean(message.isInvertedMedia);
+  // Unsupported media can keep the flag, but its plate has no caption to put above it
+  const isInvertedMedia = Boolean(message.isInvertedMedia) && !isUnsupported;
 
   const replyToMsgId = messageReplyInfo?.replyToMsgId;
   const replyToPeerId = messageReplyInfo?.type === 'message' ? messageReplyInfo.replyToPeerId : undefined;
@@ -870,12 +893,17 @@ const Message = ({
   }, [dice, memoFirstUnreadIdRef, messageId, isLocal]);
 
   const textForLanguageDetection = useMemo(() => textMessage && extractMessageText(textMessage)?.text, [textMessage]);
-  const detectedLanguage = useTextLanguage(
+  const getDetectedLanguage = useTextLanguage(
     textForLanguageDetection,
     !(areTranslationsEnabled && shouldDetectChatLanguage) || isTypingDraft,
     getIsMessageListReady,
   );
-  useDetectChatLanguage(message, detectedLanguage, !shouldDetectChatLanguage, getIsMessageListReady);
+  useDetectChatLanguage(message, getDetectedLanguage, !shouldDetectChatLanguage, getIsMessageListReady);
+  // Only the context menu reads the language, so detection re-renders the message only while the menu is mounted
+  const detectedLanguage = useDerivedState(
+    () => (contextMenuAnchor ? getDetectedLanguage() : undefined),
+    [contextMenuAnchor, getDetectedLanguage],
+  );
 
   const shouldTranslate = isMessageTranslatable(message, !requestedChatTranslationLanguage);
 
@@ -886,7 +914,7 @@ const Message = ({
   const translationToneForHook = parsedManualTranslation?.tone || requestedTranslationTone;
 
   const { isPending: isTranslationPending, translatedText, translatedRichMessage } = useMessageTranslation(
-    chatTranslations, chatId, shouldTranslate ? messageId : undefined, translationLanguageForHook,
+    messageTranslation, chatId, shouldTranslate ? messageId : undefined, translationLanguageForHook,
     translationToneForHook,
   );
   const isSummaryPending = Boolean(summary?.isPending);
@@ -903,6 +931,31 @@ const Message = ({
   const currentTranslatedText = shouldTranslate ? translatedText || previousTranslatedText : undefined;
   const currentTranslatedRichMessage = shouldTranslate
     ? translatedRichMessage || (isTranslationPending !== false ? previousTranslatedRichMessage : undefined) : undefined;
+  const forcedText = (isShowingSummary && summary?.text)
+    || (requestedTranslationLanguage ? currentTranslatedText : undefined);
+  const forcedRichMessage = requestedTranslationLanguage ? currentTranslatedRichMessage : undefined;
+  // Quote offsets refer to the original text, not a summary or translation
+  const quoteToHighlight = forcedText || forcedRichMessage ? undefined : focusedQuote;
+  const textRef = useRef<HTMLDivElement>();
+  const richMessage = forcedRichMessage || textMessage?.content.richMessage;
+  const shouldHighlight = Boolean(highlight || quoteToHighlight);
+  const richQuoteTexts = useMemo(
+    () => shouldHighlight && richMessage ? getRichQuoteTexts(richMessage.blocks) : undefined,
+    [richMessage, shouldHighlight],
+  );
+  const quoteSelector = focusedTodoItemId !== undefined
+    ? `.todo-list .Checkbox:has(input[value="${focusedTodoItemId}"]) .label, `
+    + `.todo-list [data-todo-item-id="${focusedTodoItemId}"]`
+    : focusedPollOption !== undefined ? `[data-poll-option="${btoa(focusedPollOption)}"]` : undefined;
+  const highlightedText = forcedText?.text ?? textForLanguageDetection;
+  useTextHighlight(textRef, { text: highlightedText, richTexts: richQuoteTexts, search: highlight });
+  const getQuoteRange = useTextHighlight(quoteSelector ? ref : textRef, {
+    text: highlightedText,
+    richTexts: richQuoteTexts,
+    quote: quoteToHighlight,
+    quoteOffset: focusedQuoteOffset,
+    quoteSelector,
+  });
 
   const phoneCall = action?.type === 'phoneCall' ? action : undefined;
 
@@ -916,6 +969,8 @@ const Message = ({
   const withCommentButton = (commentsThreadInfo || isLocalWithCommentButton)
     && !isInDocumentGroupNotLast && messageListType === 'thread'
     && !noComments;
+  // Menu animations delay visibility updates, so chips mount their animated emoji before a reaction is picked there
+  const withAnimatedReactions = hasActiveReactions || isContextMenuOpen;
   const withQuickReactionButton = !message.isEphemeral
     && !isTouchScreen && !phoneCall && !isInSelectMode && defaultReaction
     && !isInDocumentGroupNotLast && !isStoryMention && !hasTtl && !isAccountFrozen;
@@ -936,6 +991,7 @@ const Message = ({
     (photo || video || isAlbum || invoice?.extendedMedia || invoice?.photo)
     && ((text?.text.length || 0) > MIN_MESSAGE_LENGTH_FOR_WIDE_MEDIA || isMediaWithCommentButton),
   );
+  const hasWidgetTimeOverlay = Boolean(widget && (!hasText || isInvertedMedia) && !hasReactions);
   const contentClassName = buildClassName(buildContentClassName(message, album, {
     poll,
     webPage,
@@ -954,7 +1010,9 @@ const Message = ({
     withVoiceTranscription,
     peerColorClass,
     hasOutsideReactions,
-  }), hasWideMedia && 'with-wide-media');
+  }), hasWideMedia && 'with-wide-media', hasWidgetTimeOverlay && 'widget-time-overlay',
+  // The time takes the widget's corner on the interface's side, whatever the direction of the message's content
+  hasWidgetTimeOverlay && lang.isRtl && 'widget-time-overlay-rtl');
 
   const withAppendix = contentClassName.includes('has-appendix');
   const emojiSize = getCustomEmojiSize(text?.emojiOnlyCount);
@@ -968,6 +1026,9 @@ const Message = ({
     metaPosition = 'none';
   } else if (isInDocumentGroupNotLast) {
     metaPosition = 'none';
+  } else if (isUnsupported) {
+    // The plate replaces the text, so the meta stands over its corner, as on a sticker
+    metaPosition = 'standalone';
   } else if (hasText && !webPage && !emojiSize && !isInvertedMedia) {
     metaPosition = 'in-text';
   } else if (isInvertedMedia && !emojiSize && (hasFactCheck || webPage)) {
@@ -1013,7 +1074,8 @@ const Message = ({
     noFocusHighlight,
     isResizingContainer,
     isJustAdded,
-    isQuote: Boolean(focusedQuote),
+    isQuotePending: Boolean(quoteToHighlight && richMessage?.isPart),
+    getQuoteRange,
     scrollTargetPosition,
   });
 
@@ -1029,16 +1091,30 @@ const Message = ({
       return;
     }
 
-    const bottomMarker = bottomMarkerRef.current;
-    if (!bottomMarker || !isElementInViewport(bottomMarker)) return;
-
-    if (
+    const shouldMarkTypingDraftRead = Boolean(
       message.wasTypingDraft
       && !isQuickPreview
       && !isOwn
       && memoFirstUnreadIdRef?.current
-      && messageId >= memoFirstUnreadIdRef.current
-    ) {
+      && messageId >= memoFirstUnreadIdRef.current,
+    );
+
+    let unreadMentionIds: number[] = [];
+    if (message.hasUnreadMention) {
+      unreadMentionIds = [messageId];
+    }
+
+    if (album) {
+      unreadMentionIds = album.messages.filter((msg) => msg.hasUnreadMention).map((msg) => msg.id);
+    }
+
+    // Most messages have nothing to mark, so they skip the layout read
+    if (!shouldMarkTypingDraftRead && !hasUnreadReaction && !hasUnreadPollVote && !unreadMentionIds.length) return;
+
+    const bottomMarker = bottomMarkerRef.current;
+    if (!bottomMarker || !isElementInViewport(bottomMarker)) return;
+
+    if (shouldMarkTypingDraftRead) {
       markMessageListRead({ maxId: messageId });
     }
 
@@ -1048,15 +1124,6 @@ const Message = ({
 
     if (hasUnreadPollVote) {
       markPollVotesRead({ chatId, messageIds: [messageId] });
-    }
-
-    let unreadMentionIds: number[] = [];
-    if (message.hasUnreadMention) {
-      unreadMentionIds = [messageId];
-    }
-
-    if (album) {
-      unreadMentionIds = album.messages.filter((msg) => msg.hasUnreadMention).map((msg) => msg.id);
     }
 
     if (unreadMentionIds.length) {
@@ -1109,15 +1176,23 @@ const Message = ({
     if (!textMessage) return undefined;
 
     if (textMessage.content.richMessage) {
+      const isAtBubbleTop = !hasMessageMedia(textMessage) && !webPage && !asForwarded && !hasSubheader
+        && !shouldRenderSenderName();
+
       return (
         <MessageRichText
           message={textMessage}
-          forcedRichMessage={requestedTranslationLanguage ? currentTranslatedRichMessage : undefined}
+          forcedRichMessage={forcedRichMessage}
+          focusedQuote={quoteToHighlight}
+          focusedQuoteOffset={focusedQuoteOffset}
           isOwn={isOwn}
           noAvatars={noAvatars}
           canAutoLoadMedia={canAutoLoadMedia}
           isProtected={isProtected}
           noPlaylist={isScheduled}
+          isScheduled={isScheduled}
+          canCheckListItems={!isInSelectMode && !isPinnedList && !isQuickPreview && !isAccountFrozen}
+          isAtBubbleTop={isAtBubbleTop}
           theme={theme}
           observeIntersectionForLoading={observeIntersectionForLoading}
           observeIntersectionForPlaying={observeIntersectionForPlaying}
@@ -1126,17 +1201,12 @@ const Message = ({
       );
     }
 
-    const forcedText = (isShowingSummary && summary?.text)
-      || (requestedTranslationLanguage ? currentTranslatedText : undefined);
     return (
       <MessageText
         messageOrStory={textMessage}
         forcedText={forcedText}
         isForAnimation={isForAnimation}
-        focusedQuote={focusedQuote}
-        focusedQuoteOffset={focusedQuoteOffset}
         emojiSize={emojiSize}
-        highlight={highlight}
         isProtected={isProtected}
         observeIntersectionForLoading={observeIntersectionForLoading}
         observeIntersectionForPlaying={observeIntersectionForPlaying}
@@ -1206,7 +1276,9 @@ const Message = ({
         signature={signature}
         withReactionOffset={reactionsPosition === 'inside'}
         renderQuickReactionButton={
-          withQuickReactionButton && quickReactionPosition === 'in-meta' ? renderQuickReactionButton : undefined
+          withQuickReactionButton && shouldRenderQuickReaction && quickReactionPosition === 'in-meta'
+            ? renderQuickReactionButton
+            : undefined
         }
         availableReactions={availableReactions}
         isTranslated={Boolean(requestedTranslationLanguage && (currentTranslatedText || currentTranslatedRichMessage))}
@@ -1228,6 +1300,8 @@ const Message = ({
         message={reactionMessage!}
         threadId={threadId}
         metaChildren={meta}
+        availableReactions={availableReactions}
+        withAnimatedEmoji={withAnimatedReactions}
         observeIntersection={observeIntersectionForPlaying}
         noRecentReactors={isChannel}
         tags={tags}
@@ -1296,7 +1370,7 @@ const Message = ({
                 sender={replyMessageSender}
                 senderChat={replyMessageChat}
                 forwardSender={replyMessageForwardSender}
-                chatTranslations={chatTranslations}
+                translation={replyMessageTranslation}
                 isMediaNsfw={isReplyMediaNsfw}
                 requestedChatTranslationLanguage={requestedChatTranslationLanguage}
                 requestedChatTranslationTone={requestedTranslationTone}
@@ -1386,9 +1460,10 @@ const Message = ({
             chatId={chatId}
           />
         )}
-        {!isAlbum && isRoundVideo && !withVoiceTranscription && (
+        {!isAlbum && isRoundVideo && (
           <RoundVideo
             message={message}
+            className={withVoiceTranscription ? 'under-transcription' : undefined}
             threadId={threadId}
             isInScheduled={isScheduled}
             observeIntersection={observeIntersectionForLoading}
@@ -1516,8 +1591,15 @@ const Message = ({
         {!isInvertedMedia && (
           <>
             {renderInvertibleMediaContent(hasCustomAppendix)}
-            {hasText && !hasAnimatedEmoji && (
-              <div className={textContentClass} dir="auto">
+            {isUnsupported && (
+              <UnsupportedPlate
+                className="unsupported-plate"
+                title={lang('UnsupportedMessageTitle')}
+                text={lang('MessageUnsupported')}
+              />
+            )}
+            {hasText && !hasAnimatedEmoji && !isUnsupported && (
+              <div className={textContentClass} dir="auto" ref={textRef}>
                 {renderMessageText()}
                 {isNewTextPending && renderMessageTextAnimation()}
                 {hasFactCheck && (
@@ -1564,7 +1646,7 @@ const Message = ({
       outgoingStatus && 'with-outgoing-icon',
     );
 
-    const hasMediaAfterText = isAlbum || (!isAlbum && photo) || (!isAlbum && video && !isRoundVideo);
+    const hasMediaAfterText = isAlbum || widget || (!isAlbum && photo) || (!isAlbum && video && !isRoundVideo);
     const hasContentAfterText = hasMediaAfterText || (!hasAnimatedEmoji && hasFactCheck);
     const isMetaInText = metaPosition === 'in-text';
 
@@ -1572,7 +1654,7 @@ const Message = ({
       <>
         {renderWebPage()}
         {hasText && !hasAnimatedEmoji && (
-          <div className={textContentClass} dir="auto">
+          <div className={textContentClass} dir="auto" ref={textRef}>
             {renderMessageText()}
             {isNewTextPending && renderMessageTextAnimation()}
             {!hasContentAfterText && isMetaInText && renderReactionsAndMeta()}
@@ -1630,6 +1712,21 @@ const Message = ({
   function renderInvertibleMediaContent(hasCustomAppendix: boolean) {
     const content = (
       <>
+        {widget && (
+          <Widget
+            message={message}
+            theme={theme}
+            isInSelectMode={isInSelectMode}
+            isProtected={isProtected}
+            isActive={isMessageListActive}
+            canReply={canReply}
+            hasHeader={Boolean(asForwarded || hasSubheader || shouldRenderSenderName() || (isInvertedMedia && hasText))}
+            hasTimeOverlay={hasWidgetTimeOverlay}
+            observeIntersectionForLoading={observeIntersectionForLoading}
+            observeIntersectionForPlaying={observeIntersectionForPlaying}
+            isPreview={isPreview}
+          />
+        )}
         {isAlbum && observeIntersectionForLoading && (
           <Album
             album={album}
@@ -1784,13 +1881,13 @@ const Message = ({
       <span className="admin-title" dir="auto">{lang('DiscussChannel')}</span>
     ) : message.postAuthorTitle && isGroup && !asForwarded ? (
       <span className="admin-title" dir="auto">{message.postAuthorTitle}</span>
-    ) : (senderChatMember || fromRank) && !asForwarded ? (
+    ) : (isSenderChatMember || fromRank) && sender && !asForwarded ? (
       <RankBadge
         chatId={chatId}
-        userId={(senderChatMember?.userId || sender?.id)!}
-        isAdmin={senderChatMember?.isAdmin}
-        isOwner={senderChatMember?.isOwner}
-        rank={senderChatMember?.rank || fromRank}
+        userId={sender.id}
+        isAdmin={isSenderAdmin}
+        isOwner={isSenderOwner}
+        rank={senderRank || fromRank}
         className="admin-title-badge"
         isClickable
       />
@@ -1929,6 +2026,7 @@ const Message = ({
       id={getMessageHtmlId(message.id)}
       className={containerClassName}
       data-message-id={messageId}
+      data-testid="message"
       onCopy={isProtected ? stopEvent : undefined}
       onMouseDown={handleMouseDown}
       onClick={handleClick}
@@ -2046,7 +2144,8 @@ const Message = ({
             />
           )}
           {withAppendix && <MessageAppendix isOwn={isOwn} />}
-          {withQuickReactionButton && quickReactionPosition === 'in-content' && renderQuickReactionButton()}
+          {withQuickReactionButton && shouldRenderQuickReaction && quickReactionPosition === 'in-content'
+            && renderQuickReactionButton()}
         </div>
         {message.inlineButtons && (
           <InlineButtons
@@ -2068,6 +2167,8 @@ const Message = ({
             message={reactionMessage!}
             threadId={threadId}
             isOutside
+            availableReactions={availableReactions}
+            withAnimatedEmoji={withAnimatedReactions}
             isCurrentUserPremium={isPremium}
             observeIntersection={observeIntersectionForPlaying}
             noRecentReactors={isChannel}
@@ -2081,9 +2182,9 @@ const Message = ({
           isOpen={isContextMenuOpen}
           anchor={contextMenuAnchor}
           targetHref={contextMenuTarget?.matches('a[href]') ? (contextMenuTarget as HTMLAnchorElement).href : undefined}
-          isAltKeyPressed={isContextMenuAltKeyPressed}
           message={message}
           album={album}
+          albumTargetMessage={contextMenuAlbumMessage}
           messageListType={messageListType}
           threadId={threadId}
           onClose={handleContextMenuClose}
@@ -2147,7 +2248,7 @@ export default memo(withGlobal<OwnProps>(
     const isChannel = chat && isChatChannel(chat);
     const isGroup = chat && isChatGroup(chat);
     const chatFullInfo = !isChatWithUser ? selectChatFullInfo(global, chatId) : undefined;
-    const { adminMembersById, members, boostsApplied } = chatFullInfo || {};
+    const { boostsApplied } = chatFullInfo || {};
     const webPageStoryData = webPage?.story;
     const webPageStory = webPageStoryData
       ? selectPeerStory(global, webPageStoryData.peerId, webPageStoryData.id)
@@ -2161,9 +2262,7 @@ export default memo(withGlobal<OwnProps>(
     const botSender = viaBotId ? selectUser(global, viaBotId) : undefined;
     const ephemeralBot = message.ephemeralBotId ? selectUser(global, message.ephemeralBotId) : undefined;
     const guestFromSender = guestChatViaId ? selectPeer(global, guestChatViaId) : undefined;
-    const senderChatMember = sender?.id
-      ? (adminMembersById?.[sender?.id] || members?.find((member) => member.userId === sender?.id))
-      : undefined;
+    const senderChatMember = sender?.id && chatFullInfo ? selectChatMember(global, chatId, sender.id) : undefined;
 
     const replyInfo = getMessageReplyInfo(message) || getEphemeralReplyInfo(message);
     const replyToMsgId = replyInfo?.replyToMsgId;
@@ -2205,6 +2304,7 @@ export default memo(withGlobal<OwnProps>(
     const {
       direction: focusDirection, noHighlight: noFocusHighlight, isResizingContainer,
       quote: focusedQuote, quoteOffset: focusedQuoteOffset, scrollTargetPosition,
+      todoItemId: focusedTodoItemId, pollOption: focusedPollOption,
     } = (isFocused && focusedMessage) || {};
 
     const middleSearch = selectCurrentMiddleSearch(global);
@@ -2239,12 +2339,10 @@ export default memo(withGlobal<OwnProps>(
     ) : message;
 
     const readState = selectThreadReadState(global, chatId, threadId);
-    const hasUnreadReaction = readState?.unreadReactions?.includes(message.id);
-    const hasUnreadPollVote = readState?.unreadPollVotes?.includes(message.id);
+    const hasUnreadReaction = Boolean(readState?.unreadReactions?.includes(message.id));
+    const hasUnreadPollVote = Boolean(readState?.unreadPollVotes?.includes(message.id));
 
     const messageTopic = selectTopicFromMessage(global, message);
-
-    const chatTranslations = selectChatTranslations(global, chatId);
 
     const requestedTranslationLanguage = selectRequestedMessageTranslationLanguage(global, chatId, message.id);
     const requestedChatTranslationLanguage = selectRequestedChatTranslationLanguage(global, chatId);
@@ -2253,7 +2351,9 @@ export default memo(withGlobal<OwnProps>(
     const areTranslationsEnabled = IS_TRANSLATION_SUPPORTED && global.settings.byKey.canTranslate
       && !requestedChatTranslationLanguage; // Stop separate language detection if chat translation is requested
 
-    const isConnected = global.connectionState === 'connectionStateReady';
+    // Only web page previews and paid media previews read the connection state
+    const isConnected = webPage || message.content.invoice?.extendedMedia
+      ? global.connectionState === 'connectionStateReady' : undefined;
 
     const hasActiveReactions = Boolean(reactionMessage && activeReactions[getMessageKey(reactionMessage)]?.length);
 
@@ -2280,7 +2380,10 @@ export default memo(withGlobal<OwnProps>(
     const minFutureTime = global.appConfig.starsSuggestedPostFutureMin;
 
     const isMediaNsfw = selectIsMediaNsfw(global, message);
-    const isReplyMediaNsfw = replyMessage && selectIsMediaNsfw(global, replyMessage);
+    // A reply snapshot from another chat follows the restriction of that chat
+    const isReplyMediaNsfw = replyMessage
+      ? selectIsMediaNsfw(global, replyMessage)
+      : Boolean(replyToPeerId && selectIsChatMediaNsfw(global, replyToPeerId));
 
     const summary = !message.isEphemeral
       ? selectMessageSummary(global, chatId, message.id, requestedTranslationLanguage) : undefined;
@@ -2343,15 +2446,22 @@ export default memo(withGlobal<OwnProps>(
       defaultReaction: message.isEphemeral || isMessageLocal(message) || messageListType === 'scheduled'
         ? undefined : selectDefaultReaction(global, chatId),
       hasActiveReactions: message.isEphemeral ? false : hasActiveReactions,
-      activeEmojiInteractions,
+      activeEmojiInteractions: animatedEmoji || animatedCustomEmoji ? activeEmojiInteractions : undefined,
       hasUnreadReaction,
       hasUnreadPollVote,
       isTranscribing: transcriptionId !== undefined && global.transcriptions[transcriptionId]?.isPending,
       transcribedText: transcriptionId !== undefined ? global.transcriptions[transcriptionId]?.text : undefined,
       isPremium,
-      senderChatMember,
+      isSenderChatMember: Boolean(senderChatMember),
+      isSenderAdmin: senderChatMember?.isAdmin,
+      isSenderOwner: senderChatMember?.isOwner,
+      senderRank: senderChatMember?.rank,
       messageTopic,
-      chatTranslations,
+      messageTranslation: selectMessageTranslation(
+        global, chatId, id, selectMessageTranslationCacheKey(global, chatId, id),
+      ),
+      replyMessageTranslation: replyMessage
+        && selectMessageTranslation(global, chatId, replyMessage.id, selectChatTranslationCacheKey(global, chatId)),
       areTranslationsEnabled,
       shouldDetectChatLanguage: selectShouldDetectChatLanguage(global, chatId),
       requestedTranslationLanguage,
@@ -2377,6 +2487,8 @@ export default memo(withGlobal<OwnProps>(
       isResizingContainer: isFocused ? isResizingContainer : undefined,
       focusedQuote: isFocused ? focusedQuote : undefined,
       focusedQuoteOffset: isFocused ? focusedQuoteOffset : undefined,
+      focusedTodoItemId: isFocused ? focusedTodoItemId : undefined,
+      focusedPollOption: isFocused ? focusedPollOption : undefined,
       scrollTargetPosition: isFocused ? scrollTargetPosition : undefined,
       senderBoosts,
       tags: global.savedReactionTags?.byKey,

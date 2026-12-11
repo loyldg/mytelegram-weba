@@ -1,4 +1,4 @@
-import { memo } from '../../../lib/teact/teact';
+import { memo, useRef } from '../../../lib/teact/teact';
 
 import type { ApiChat, ApiMessage, ApiPeer } from '../../../api/types';
 
@@ -9,11 +9,12 @@ import renderText from '../../common/helpers/renderText';
 
 import useLang from '../../../hooks/useLang';
 import useLastCallback from '../../../hooks/useLastCallback';
+import useTextHighlight from '../../../hooks/useTextHighlight';
 
 import Avatar from '../../common/Avatar';
 import FullNameTitle from '../../common/FullNameTitle';
 import LastMessageMeta from '../../common/LastMessageMeta';
-import MessageSummary from '../../common/MessageSummary';
+import MessagePreview from '../../common/MessagePreview';
 
 import styles from './MiddleSearchResult.module.scss';
 
@@ -41,6 +42,8 @@ const MiddleSearchResult = ({
   onClick,
 }: OwnProps) => {
   const lang = useLang();
+  const textRef = useRef<HTMLDivElement>();
+  useTextHighlight(textRef, { search: message ? query : undefined });
 
   const handleClick = useLastCallback(() => {
     onClick(message);
@@ -92,6 +95,7 @@ const MiddleSearchResult = ({
       role="button"
       tabIndex={0}
       className={buildClassName(styles.root, isActive && styles.active, className)}
+      data-testid="chat-search-result"
       onClick={handleClick}
     >
       <Avatar
@@ -105,14 +109,14 @@ const MiddleSearchResult = ({
           {(senderPeer && <FullNameTitle peer={senderPeer} withEmojiStatus />) || hiddenForwardTitle}
           <LastMessageMeta className={styles.meta} message={message} />
         </div>
-        <div className={styles.subtitle} dir="auto">
+        <div className={styles.subtitle} dir="auto" ref={textRef}>
           {senderName && (
             <>
-              <span className="sender-name">{renderText(senderName)}</span>
-              <span className="colon">:</span>
+              <span className="sender-name" data-text-content="">{renderText(senderName)}</span>
+              <span className="colon" data-text-content="">:</span>
             </>
           )}
-          <MessageSummary message={message} highlight={query} truncateLength={TRUNCATE_LENGTH} />
+          <MessagePreview message={message} limit={TRUNCATE_LENGTH} />
         </div>
       </div>
     </div>

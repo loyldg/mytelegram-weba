@@ -1,3 +1,5 @@
+@use "../../../styles/mixins";
+
 .root {
   cursor: var(--custom-cursor, pointer);
   position: relative;
@@ -38,21 +40,40 @@
         var(--color-avatar-story-unread-from) -1.61%,
         var(--color-avatar-story-unread-to) 97.44%,
       );
+    // Keeps only the ring, so the gap to the thumbnail shows the card behind it
+    @include mixins.with-glass {
+      mask-image: radial-gradient(closest-side, transparent calc(100% - 0.125rem), black calc(100% - 0.125rem + 0.5px));
+    }
   }
 
   &::after {
-    content: "";
+    @include mixins.without-glass {
+      content: "";
 
-    position: absolute;
-    z-index: 0;
-    top: -0.125rem;
-    left: -0.125rem;
+      position: absolute;
+      z-index: 0;
+      top: -0.125rem;
+      left: -0.125rem;
 
-    width: 2.5rem;
-    height: 2.5rem;
-    border-radius: 50%;
+      width: 2.5rem;
+      height: 2.5rem;
+      border-radius: 50%;
 
-    background: var(--color-background);
+      background: var(--color-background);
+    }
+  }
+}
+
+// The avatar story ring cuts its gap out of the card instead of covering it with the surface color
+.image:global(.Avatar.with-story-solid) {
+  @include mixins.with-glass {
+    &::before {
+      mask-image: radial-gradient(closest-side, transparent calc(100% - 0.125rem), black calc(100% - 0.125rem + 0.5px));
+    }
+
+    &::after {
+      content: none;
+    }
   }
 }
 
@@ -60,6 +81,8 @@
   position: absolute;
   top: 0.5rem;
   left: 0.5rem;
+
+  overflow: hidden;
 
   width: 2.5rem;
   height: 2.5rem;
@@ -91,6 +114,19 @@
   }
 }
 
+.play {
+  pointer-events: none;
+
+  position: absolute;
+  z-index: 1;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+
+  font-size: 1rem;
+  color: #fff;
+}
+
 .summary {
   overflow: hidden;
   flex: 1;
@@ -99,19 +135,6 @@
 
   text-overflow: ellipsis;
   white-space: nowrap;
-
-  :global(.icon-play) {
-    position: relative;
-    bottom: 0.0625rem;
-
-    display: inline-block;
-
-    margin-inline-start: -1.25rem;
-    margin-inline-end: 0.5rem;
-
-    font-size: 0.75rem;
-    color: #fff;
-  }
 }
 
 .title {

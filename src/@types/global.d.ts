@@ -17,6 +17,7 @@ interface ImportMetaEnv {
   readonly TG_TELEGRAM_API_HASH?: string;
   readonly TG_TELEGRAM_API_ID?: string;
   readonly TG_TEST_SESSION?: string;
+  readonly TG_VAPID_KEY?: string;
 }
 
 declare namespace React {
@@ -106,6 +107,11 @@ declare module '*.webp' {
   export default url;
 }
 
+declare module '*.avif' {
+  const url: string;
+  export default url;
+}
+
 declare module '*.svg' {
   const url: string;
   export default url;
@@ -162,18 +168,31 @@ interface IWebpWorker extends Worker {
   requests: Map<string, (value: PromiseLike<TEncodedImage>) => void>;
 }
 
-interface Document {
-  mozFullScreenElement: HTMLElement;
-  webkitFullscreenElement: HTMLElement;
-  mozCancelFullScreen?: () => Promise<void>;
-  webkitCancelFullScreen?: () => Promise<void>;
-  webkitExitFullscreen?: () => Promise<void>;
+interface DocumentPictureInPictureOptions {
+  width?: number;
+  height?: number;
+}
+
+interface DocumentPictureInPicture extends EventTarget {
+  readonly window?: Window;
+  requestWindow(options?: DocumentPictureInPictureOptions): Promise<Window>;
+}
+
+interface ColorSelectionResult {
+  sRGBHex: string;
+}
+
+interface EyeDropper {
+  open(): Promise<ColorSelectionResult>;
+}
+
+interface Window {
+  readonly documentPictureInPicture?: DocumentPictureInPicture;
+  readonly EyeDropper?: new () => EyeDropper;
 }
 
 interface HTMLElement {
-  mozRequestFullScreen?: () => Promise<void>;
-  webkitEnterFullscreen?: () => Promise<void>;
-  webkitRequestFullscreen?: () => Promise<void>;
+  webkitEnterFullscreen?: () => void;
 }
 
 interface Navigator {
@@ -237,6 +256,7 @@ interface HTMLCanvasElement {
 
 declare const GPUBufferUsage: {
   readonly COPY_DST: GPUBufferUsageFlags;
+  readonly STORAGE: GPUBufferUsageFlags;
   readonly VERTEX: GPUBufferUsageFlags;
   readonly UNIFORM: GPUBufferUsageFlags;
 };
@@ -249,5 +269,6 @@ declare const GPUShaderStage: {
 declare const GPUTextureUsage: {
   readonly COPY_SRC: GPUTextureUsageFlags;
   readonly COPY_DST: GPUTextureUsageFlags;
+  readonly TEXTURE_BINDING: GPUTextureUsageFlags;
   readonly RENDER_ATTACHMENT: GPUTextureUsageFlags;
 };

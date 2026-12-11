@@ -4,25 +4,28 @@ import { getActions, withGlobal } from '../../../global';
 import type { ApiStarsAmount, ApiTonAmount } from '../../../api/types';
 import { SettingsScreens } from '../../../types';
 
-import { FAQ_URL, PRIVACY_URL, TON_CURRENCY_CODE } from '../../../config';
+import {
+  FAQ_URL, MIN_SHOWN_WALLET_NANOS, PRIVACY_URL, TON_CURRENCY_CODE,
+} from '../../../config';
 import { formatStarsAmount } from '../../../global/helpers/payments';
 import {
+  selectIsCurrentUserFrozen,
   selectIsGiveawayGiftsPurchaseAvailable,
   selectIsPremiumPurchaseBlocked,
+  selectIsWalletAvailable,
 } from '../../../global/selectors';
+import { IS_ANDROID, IS_IOS } from '../../../util/browser/windowEnvironment';
 import buildClassName from '../../../util/buildClassName';
-import { formatStarsAsIcon, formatTonAsIcon } from '../../../util/localization/format';
+import { formatStarsAsIcon, formatTonAsIcon, formatTonNumber } from '../../../util/localization/format';
 
-import useFlag from '../../../hooks/useFlag';
+import useAppLayout from '../../../hooks/useAppLayout';
 import useHistoryBack from '../../../hooks/useHistoryBack';
 import useLang from '../../../hooks/useLang';
-import useLastCallback from '../../../hooks/useLastCallback';
 
 import ChatExtra from '../../common/profile/ChatExtra';
 import ProfileInfo from '../../common/profile/ProfileInfo';
 import Island from '../../gili/layout/Island';
-import ConfirmDialog from '../../ui/ConfirmDialog';
-import ListItem from '../../ui/ListItem';
+import Row, { RowDividerInset, RowIcon } from '../../gili/layout/Row';
 
 import styles from './SettingsMain.module.scss';
 
@@ -36,6 +39,9 @@ type StateProps = {
   currentUserId?: string;
   canBuyPremium?: boolean;
   isGiveawayAvailable?: boolean;
+  isWalletAvailable?: boolean;
+  isCurrentUserFrozen?: boolean;
+  walletBalance?: bigint;
   starsBalance?: ApiStarsAmount;
   tonBalance?: ApiTonAmount;
 };
@@ -46,23 +52,29 @@ const SettingsMain = ({
   sessionCount,
   canBuyPremium,
   isGiveawayAvailable,
+  isWalletAvailable,
+  isCurrentUserFrozen,
+  walletBalance,
   starsBalance,
   tonBalance,
   onReset,
 }: OwnProps & StateProps) => {
   const {
     loadMoreProfilePhotos,
+    loadWalletState,
     openPremiumModal,
-    openSupportChat,
     openUrl,
     openGiftRecipientPicker,
     openStarsBalanceModal,
+    openWalletModal,
     openSettingsScreen,
+    openSettingsConfirmation,
   } = getActions();
 
-  const [isSupportDialogOpen, openSupportDialog, closeSupportDialog] = useFlag(false);
-
   const lang = useLang();
+
+  const { isMobile } = useAppLayout();
+  const isMobileDevice = isMobile && (IS_IOS || IS_ANDROID);
 
   useEffect(() => {
     if (currentUserId) {
@@ -70,14 +82,15 @@ const SettingsMain = ({
     }
   }, [currentUserId]);
 
+  useEffect(() => {
+    if (isActive && isWalletAvailable && !isCurrentUserFrozen) {
+      loadWalletState();
+    }
+  }, [isActive, isWalletAvailable, isCurrentUserFrozen]);
+
   useHistoryBack({
     isActive,
     onBack: onReset,
-  });
-
-  const handleOpenSupport = useLastCallback(() => {
-    openSupportChat();
-    closeSupportDialog();
   });
 
   return (
@@ -99,143 +112,144 @@ const SettingsMain = ({
         )}
       </div>
       <div className={styles.menuSection}>
+        {isWalletAvailable && (
+          <Island>
+            <Row
+              before={<RowIcon name="gram-filled" color="blue" />}
+              title={lang('WalletMenuItem')}
+              after={walletBalance !== undefined && walletBalance >= MIN_SHOWN_WALLET_NANOS && (
+                <span className="settings-item__current-value">
+                  {formatTonAsIcon(lang, formatTonNumber(lang, walletBalance, true), {
+                    withIconLast: true,
+                    className: styles.balanceGem,
+                  })}
+                </span>
+              )}
+              dividerInset={RowDividerInset.IconCompact}
+              onClick={() => openWalletModal()}
+            />
+          </Island>
+        )}
+
         <Island>
-          <ListItem
-            icon="account-filled"
-            iconBg="blue"
-            multiline
-            narrow
+          <Row
+            before={<RowIcon name="account-filled" color="blue" />}
+            title={lang('SettingsAccount')}
+            subtitle={lang('SettingsAccountDesc')}
+            dividerInset={RowDividerInset.IconCompact}
             onClick={() => openSettingsScreen({ screen: SettingsScreens.EditProfile })}
-          >
-            <span className="title">{lang('SettingsAccount')}</span>
-            <span className="subtitle">{lang('SettingsAccountDesc')}</span>
-          </ListItem>
+            testId="settings-account"
+          />
 
-          <ListItem
-            icon="settings-filled"
-            iconBg="orange"
-            multiline
-            narrow
+          <Row
+            before={<RowIcon name="settings-filled" color="orange" />}
+            title={lang('TelegramGeneralSettingsViewController')}
+            subtitle={lang('SettingsGeneralDesc')}
+            dividerInset={RowDividerInset.IconCompact}
             onClick={() => openSettingsScreen({ screen: SettingsScreens.General })}
-          >
-            <span className="title">{lang('TelegramGeneralSettingsViewController')}</span>
-            <span className="subtitle">{lang('SettingsGeneralDesc')}</span>
-          </ListItem>
+            testId="settings-general"
+          />
 
-          <ListItem
-            icon="notifications-filled"
-            iconBg="red"
-            multiline
-            narrow
+          <Row
+            before={<RowIcon name="notifications-filled" color="red" />}
+            title={lang('Notifications')}
+            subtitle={lang('SettingsNotificationsDesc')}
+            dividerInset={RowDividerInset.IconCompact}
             onClick={() => openSettingsScreen({ screen: SettingsScreens.Notifications })}
-          >
-            <span className="title">{lang('Notifications')}</span>
-            <span className="subtitle">{lang('SettingsNotificationsDesc')}</span>
-          </ListItem>
+            testId="settings-notifications"
+          />
 
-          <ListItem
-            icon="lock-filled"
-            iconBg="gray"
-            multiline
-            narrow
+          <Row
+            before={<RowIcon name="lock-filled" color="gray" />}
+            title={lang('PrivacySettings')}
+            subtitle={lang('SettingsPrivacyDesc')}
+            dividerInset={RowDividerInset.IconCompact}
             onClick={() => openSettingsScreen({ screen: SettingsScreens.Privacy })}
-          >
-            <span className="title">{lang('PrivacySettings')}</span>
-            <span className="subtitle">{lang('SettingsPrivacyDesc')}</span>
-          </ListItem>
+            testId="settings-privacy"
+          />
 
-          <ListItem
-            icon="piechart-filled"
-            iconBg="green"
-            multiline
-            narrow
+          <Row
+            before={<RowIcon name="piechart-filled" color="green" />}
+            title={lang('DataSettings')}
+            subtitle={lang('SettingsDataDesc')}
+            dividerInset={RowDividerInset.IconCompact}
             onClick={() => openSettingsScreen({ screen: SettingsScreens.DataStorage })}
-          >
-            <span className="title">{lang('DataSettings')}</span>
-            <span className="subtitle">{lang('SettingsDataDesc')}</span>
-          </ListItem>
+            testId="settings-data"
+          />
 
-          <ListItem
-            icon="folder-filled"
-            iconBg="blue"
-            multiline
-            narrow
+          <Row
+            before={<RowIcon name="folder-filled" color="blue" />}
+            title={lang('Filters')}
+            subtitle={lang('SettingsFoldersDesc')}
+            dividerInset={RowDividerInset.IconCompact}
             onClick={() => openSettingsScreen({ screen: SettingsScreens.Folders })}
-          >
-            <span className="title">{lang('Filters')}</span>
-            <span className="subtitle">{lang('SettingsFoldersDesc')}</span>
-          </ListItem>
+            testId="settings-folders"
+          />
 
-          <ListItem
-            icon="animations-filled"
-            iconBg="purple"
-            multiline
-            narrow
+          <Row
+            before={<RowIcon name="animations-filled" color="purple" />}
+            title={lang('MenuAnimations')}
+            subtitle={lang('SettingsPerformanceDesc')}
+            dividerInset={RowDividerInset.IconCompact}
             onClick={() => openSettingsScreen({ screen: SettingsScreens.Performance })}
-          >
-            <span className="title">{lang('MenuAnimations')}</span>
-            <span className="subtitle">{lang('SettingsPerformanceDesc')}</span>
-          </ListItem>
+            testId="settings-animations"
+          />
 
-          <ListItem
-            icon="smile-filled"
-            iconBg="pink"
-            multiline
-            narrow
+          <Row
+            before={<RowIcon name="smile-filled" color="pink" />}
+            title={lang('MenuStickers')}
+            subtitle={lang('SettingsStickersDesc')}
+            dividerInset={RowDividerInset.IconCompact}
             onClick={() => openSettingsScreen({ screen: SettingsScreens.Stickers })}
-          >
-            <span className="title">{lang('MenuStickers')}</span>
-            <span className="subtitle">{lang('SettingsStickersDesc')}</span>
-          </ListItem>
+            testId="settings-stickers"
+          />
 
-          <ListItem
-            icon="web-filled"
-            iconBg="purple"
-            multiline
-            narrow
+          <Row
+            before={<RowIcon name="web-filled" color="purple" />}
+            title={lang('Language')}
+            subtitle={lang('SettingsLanguageDesc', { language: lang.languageInfo?.nativeName || lang.rawCode })}
+            dividerInset={RowDividerInset.IconCompact}
             onClick={() => openSettingsScreen({ screen: SettingsScreens.Language })}
-          >
-            <span className="title">{lang('Language')}</span>
-            <span className="subtitle">
-              {lang('SettingsLanguageDesc', { language: lang.languageInfo?.nativeName || lang.rawCode })}
-            </span>
-          </ListItem>
+            testId="settings-language"
+          />
 
-          <ListItem
-            icon="devices-filled"
-            iconBg="blue"
-            multiline
-            narrow
-            rightElement={sessionCount > 0
-              ? <span className="settings-item__current-value">{sessionCount}</span>
-              : undefined}
+          {!isMobileDevice && (
+            <Row
+              before={<RowIcon name="keyboard-filled" color="gray" />}
+              title={lang('KeyboardShortcuts')}
+              subtitle={lang('KeyboardShortcutsDesc')}
+              dividerInset={RowDividerInset.IconCompact}
+              onClick={() => openSettingsScreen({ screen: SettingsScreens.KeyboardShortcuts })}
+            />
+          )}
+
+          <Row
+            before={<RowIcon name="devices-filled" color="blue" />}
+            title={lang('SessionsTitle')}
+            subtitle={lang('SettingsSessionsDesc')}
+            after={sessionCount > 0 ? sessionCount : undefined}
+            afterClassName="settings-item__current-value"
+            dividerInset={RowDividerInset.IconCompact}
             onClick={() => openSettingsScreen({ screen: SettingsScreens.ActiveSessions })}
-          >
-            <span className="title">{lang('SessionsTitle')}</span>
-            <span className="subtitle">{lang('SettingsSessionsDesc')}</span>
-          </ListItem>
+            testId="settings-sessions"
+          />
         </Island>
 
         <Island>
           {canBuyPremium && (
-            <ListItem
-              icon="star"
-              iconBg="premium"
-              narrow
+            <Row
+              before={<RowIcon name="star" color="premium" />}
+              title={lang('TelegramPremium')}
+              dividerInset={RowDividerInset.IconCompact}
               onClick={() => openPremiumModal()}
-            >
-              {lang('TelegramPremium')}
-            </ListItem>
+              testId="settings-premium"
+            />
           )}
 
-          <ListItem
-            icon="stars-filled"
-            iconBg="orange"
-            narrow
-            onClick={() => openStarsBalanceModal({})}
-          >
-            {lang('MenuStars')}
-            {Boolean(starsBalance) && (
+          <Row
+            before={<RowIcon name="stars-filled" color="orange" />}
+            title={lang('MenuStars')}
+            after={Boolean(starsBalance) && (
               <span className="settings-item__current-value">
                 {formatStarsAsIcon(lang, formatStarsAmount(lang, starsBalance), {
                   asFont: true,
@@ -244,16 +258,14 @@ const SettingsMain = ({
                 })}
               </span>
             )}
-          </ListItem>
+            dividerInset={RowDividerInset.IconCompact}
+            onClick={() => openStarsBalanceModal({})}
+          />
 
-          <ListItem
-            icon="gram-filled"
-            iconBg="blue"
-            narrow
-            onClick={() => openStarsBalanceModal({ currency: TON_CURRENCY_CODE })}
-          >
-            {lang('GramEarnings')}
-            {Boolean(tonBalance) && (
+          <Row
+            before={<RowIcon name="earnings" color="blue" />}
+            title={lang('GramEarnings')}
+            after={Boolean(tonBalance) && (
               <span className="settings-item__current-value">
                 {formatTonAsIcon(lang, tonBalance.amount, {
                   withIconLast: true,
@@ -261,55 +273,41 @@ const SettingsMain = ({
                 })}
               </span>
             )}
-          </ListItem>
+            dividerInset={RowDividerInset.IconCompact}
+            onClick={() => openStarsBalanceModal({ currency: TON_CURRENCY_CODE })}
+          />
 
           {isGiveawayAvailable && (
-            <ListItem
-              icon="gift-filled"
-              iconBg="orange"
-              narrow
+            <Row
+              before={<RowIcon name="gift-filled" color="orange" />}
+              title={lang('MenuSendGift')}
+              dividerInset={RowDividerInset.IconCompact}
               onClick={() => openGiftRecipientPicker()}
-            >
-              {lang('MenuSendGift')}
-            </ListItem>
+            />
           )}
         </Island>
 
         <Island>
-          <ListItem
-            icon="support-filled"
-            iconBg="red"
-            narrow
-            onClick={openSupportDialog}
-          >
-            {lang('AskAQuestion')}
-          </ListItem>
-          <ListItem
-            icon="help-filled"
-            iconBg="blue"
-            narrow
+          <Row
+            before={<RowIcon name="support-filled" color="red" />}
+            title={lang('AskAQuestion')}
+            dividerInset={RowDividerInset.IconCompact}
+            onClick={() => openSettingsConfirmation({ confirmation: 'askQuestion' })}
+          />
+          <Row
+            before={<RowIcon name="help-filled" color="blue" />}
+            title={lang('MenuTelegramFaq')}
+            dividerInset={RowDividerInset.IconCompact}
             onClick={() => openUrl({ url: FAQ_URL })}
-          >
-            {lang('MenuTelegramFaq')}
-          </ListItem>
-          <ListItem
-            icon="privacy-policy-filled"
-            iconBg="green"
-            narrow
+          />
+          <Row
+            before={<RowIcon name="privacy-policy-filled" color="green" />}
+            title={lang('MenuPrivacyPolicy')}
+            dividerInset={RowDividerInset.IconCompact}
             onClick={() => openUrl({ url: PRIVACY_URL })}
-          >
-            {lang('MenuPrivacyPolicy')}
-          </ListItem>
+          />
         </Island>
       </div>
-      <ConfirmDialog
-        isOpen={isSupportDialogOpen}
-        confirmLabel={lang('OK')}
-        title={lang('AskAQuestion')}
-        textParts={lang('MenuAskText', undefined, { withNodes: true, renderTextFilters: ['br'] })}
-        confirmHandler={handleOpenSupport}
-        onClose={closeSupportDialog}
-      />
     </div>
   );
 };
@@ -326,6 +324,9 @@ export default memo(withGlobal<OwnProps>(
       currentUserId,
       canBuyPremium: !selectIsPremiumPurchaseBlocked(global),
       isGiveawayAvailable,
+      isWalletAvailable: selectIsWalletAvailable(global),
+      isCurrentUserFrozen: selectIsCurrentUserFrozen(global),
+      walletBalance: global.wallet?.state?.balance,
       starsBalance,
       tonBalance,
     };

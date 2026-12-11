@@ -1,5 +1,5 @@
 import {
-  memo, useEffect, useMemo, useState,
+  memo, useEffect, useMemo, useRef, useState,
 } from '../../lib/teact/teact';
 import { getActions, withGlobal } from '../../global';
 
@@ -14,10 +14,11 @@ import {
   selectTabState,
 } from '../../global/selectors';
 import buildClassName from '../../util/buildClassName';
-import renderText from '../common/helpers/renderText';
+import memoized from '../../util/memoized';
 
 import useLang from '../../hooks/useLang';
 import useLastCallback from '../../hooks/useLastCallback';
+import useTextHighlight from '../../hooks/useTextHighlight';
 
 import InputText from '../ui/InputText';
 import ListItem from '../ui/ListItem';
@@ -43,6 +44,21 @@ type StateProps = {
   currentTone?: TranslationTone;
 };
 
+// The modal mounts with every chat, so later mounts reuse the names built for the current UI language
+const buildTranslateLanguages = memoized((currentLanguageCode: string) => {
+  const translatedNames = new Intl.DisplayNames([currentLanguageCode], { type: 'language' });
+
+  return SUPPORTED_TRANSLATION_LANGUAGES.map((langCode: string) => {
+    const originalNames = new Intl.DisplayNames([langCode], { type: 'language' });
+
+    return {
+      langCode,
+      translatedName: translatedNames.of(langCode)!,
+      originalName: originalNames.of(langCode)!,
+    } satisfies LanguageItem;
+  });
+});
+
 const ChatLanguageModal = ({
   isOpen,
   chatId,
@@ -60,6 +76,8 @@ const ChatLanguageModal = ({
 
   const [search, setSearch] = useState('');
   const lang = useLang();
+  const languagesRef = useRef<HTMLDivElement>();
+  useTextHighlight(languagesRef, { search });
 
   const handleSelect = useLastCallback((langCode: string) => {
     if (!chatId) return;
@@ -78,19 +96,7 @@ const ChatLanguageModal = ({
     setSearch(e.target.value);
   });
 
-  const translateLanguages = useMemo(() => SUPPORTED_TRANSLATION_LANGUAGES.map((langCode: string) => {
-    const translatedNames = new Intl.DisplayNames([currentLanguageCode], { type: 'language' });
-    const translatedName = translatedNames.of(langCode)!;
-
-    const originalNames = new Intl.DisplayNames([langCode], { type: 'language' });
-    const originalName = originalNames.of(langCode)!;
-
-    return {
-      langCode,
-      translatedName,
-      originalName,
-    } satisfies LanguageItem;
-  }), [currentLanguageCode]);
+  const translateLanguages = buildTranslateLanguages(currentLanguageCode);
 
   useEffect(() => {
     if (!isOpen) setSearch('');
@@ -124,7 +130,7 @@ const ChatLanguageModal = ({
         placeholder={lang('Search')}
         teactExperimentControlled
       />
-      <div className={buildClassName(styles.languages, 'custom-scroll')}>
+      <div className={buildClassName(styles.languages, 'custom-scroll')} ref={languagesRef}>
         {filteredDisplayedLanguages.map(({ langCode, originalName, translatedName }) => (
           <ListItem
             key={langCode}
@@ -137,10 +143,10 @@ const ChatLanguageModal = ({
             onClick={() => handleSelect(langCode)}
           >
             <span className={buildClassName('title', styles.title)}>
-              {renderText(originalName, ['highlight'], { highlight: search })}
+              {originalName}
             </span>
             <span className={buildClassName('subtitle', styles.subtitle)}>
-              {renderText(translatedName, ['highlight'], { highlight: search })}
+              {translatedName}
             </span>
           </ListItem>
         ))}

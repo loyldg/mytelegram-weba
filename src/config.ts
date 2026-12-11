@@ -15,6 +15,7 @@ export const PRODUCTION_URL = 'https://web.telegram.org/a';
 export const WEB_VERSION_BASE = 'https://web.telegram.org/'; // Used to redirect to other versions
 export const BASE_URL = import.meta.env.TG_PUBLIC_URL;
 export const ACCOUNT_QUERY = 'account';
+export const VAPID_SERVER_KEY = import.meta.env.TG_VAPID_KEY;
 
 export const IS_TEST = APP_ENV === 'test';
 export const IS_PERF = APP_ENV === 'perf';
@@ -59,13 +60,19 @@ export const MEDIA_CACHE_NAME = 'tt-media';
 export const MEDIA_CACHE_NAME_AVATARS = 'tt-media-avatars';
 export const MEDIA_PROGRESSIVE_CACHE_DISABLED = false;
 export const MEDIA_PROGRESSIVE_CACHE_NAME = 'tt-media-progressive';
+export const DOWNLOAD_KEY_CACHE_NAME = 'tt-download-key';
 export const MEDIA_CACHE_MAX_BYTES = 512 * 1024; // 512 KB
 export const CUSTOM_BG_CACHE_NAME = 'tt-custom-bg';
 export const ASSET_CACHE_NAME = 'tt-assets';
+// The stylesheets `index.html` links: the service worker serves them from this cache before any script runs
+export const SNAPSHOT_CACHE_NAME = 'tt-wallpaper-snapshot';
+export const WALLPAPER_SNAPSHOT_PATH = 'wallpaper-snapshot.css';
+export const SKELETON_SNAPSHOT_PATH = 'skeleton-snapshot.css';
 export const AUTODOWNLOAD_FILESIZE_MB_LIMITS = [1, 5, 10, 50, 100, 500];
 export const DATA_BROADCAST_CHANNEL_PREFIX = 'tt-global';
 export const ESTABLISH_BROADCAST_CHANNEL_PREFIX = 'tt-establish';
 export const MULTITAB_LOCALSTORAGE_KEY_PREFIX = 'tt-multitab';
+export const LOCAL_DB_BROADCAST_CHANNEL_PREFIX = 'tt-local-db';
 export const INTERCLIENT_BROADCAST_CHANNEL = 'tgweb';
 export const DC_IDS = [1, 2, 3, 4, 5] as const;
 
@@ -181,9 +188,48 @@ export const VIDEO_RECORDING_MIME_TYPE = 'video/mp4;codecs=avc1.42E01E,mp4a.40.2
 export const ROUND_VIDEO_BITRATE = 1_200_000; // bps
 export const ROUND_AUDIO_BITRATE = 64_000; // bps
 
+// Video editor
+export const MAX_EDITABLE_VIDEO_SOURCE_SIZE = 1000 * 1024 * 1024;
+export const MAX_EDITABLE_VIDEO_PIXELS = 4096 * 4096;
+export const MAX_EDITABLE_VIDEO_OUTPUT_SIZE = 1024 * 1024 * 1024;
+export const MIN_VIDEO_TRIM_DURATION = 1; // s
+export const MIN_TRIMMABLE_VIDEO_DURATION = 1.5; // s
+export const VIDEO_TIME_PRECISION = 0.001; // s
+export const VIDEO_THUMB_MAX_SIDE = 320; // px
+export const VIDEO_COVER_MAX_SIDE = 1280; // px
+export const VIDEO_COVER_JPEG_QUALITY = 0.87;
+export const VIDEO_MAX_FRAME_RATE = 60;
+export const VIDEO_LOW_LEVEL_MAX_FRAME_RATE = 30;
+export const VIDEO_GIF_LEVEL = 720;
+export const VIDEO_GIF_MAX_SOURCE_SIZE = 10 * 1024 * 1024;
+export const AVATAR_MIN_SIDE = 256; // px
+export const AVATAR_MAX_SIDE = 800; // px
+export const AVATAR_VIDEO_MAX_DURATION = 10; // s
+export const AVATAR_VIDEO_MAX_FRAME_RATE = 30;
+export const VIDEO_PROCESSING_PROGRESS_SHARE = 0.33;
+
+// Story posting
+export const STORY_FRAME_WIDTH = 1080; // px
+export const STORY_FRAME_HEIGHT = 1920; // px
+export const STORY_SMALL_FRAME_WIDTH = 720; // px
+export const STORY_SMALL_FRAME_HEIGHT = 1280; // px
+export const STORY_TALL_MEDIA_RATIO = 1.29;
+export const STORY_ZOOM_MIN = 0.5;
+export const STORY_ZOOM_MAX = 4;
+export const STORY_VIDEO_MAX_DURATION = 60; // s
+export const STORY_MUSIC_MAX_DURATION = 59; // s
+export const STORY_VIDEO_MAX_FRAME_RATE = 30;
+export const STORY_PHOTO_PASSTHROUGH_MAX_SIZE = 10 * 1024 * 1024;
+export const STORY_VIDEO_PASSTHROUGH_MAX_SIZE = 30 * 1024 * 1024;
+export const STORY_DEFAULT_PERIOD = 86400; // s
+export const STORY_PERIODS = [6 * 3600, 12 * 3600, STORY_DEFAULT_PERIOD, 2 * STORY_DEFAULT_PERIOD]; // s
+export const STORY_PREVIEW_SIDE = 320; // px
+export const STORY_POSTING_CHECK_TTL = 60; // s
+
 export const EDITABLE_INPUT_ID = 'editable-message-text';
 export const EDITABLE_INPUT_MODAL_ID = 'editable-message-text-modal';
 export const EDITABLE_STORY_INPUT_ID = 'editable-story-input-text';
+export const EDITABLE_STORY_CAPTION_INPUT_ID = 'editable-story-caption-text';
 // eslint-disable-next-line @stylistic/max-len
 export const EDITABLE_INPUT_CSS_SELECTOR = `.messages-layout .Transition_slide-active #${EDITABLE_INPUT_ID}, .messages-layout .Transition > .Transition_slide-to #${EDITABLE_INPUT_ID}`;
 export const EDITABLE_INPUT_MODAL_CSS_SELECTOR = `#${EDITABLE_INPUT_MODAL_ID}`;
@@ -197,9 +243,6 @@ export const VT_TYPE_CLASS_PREFIX = 'active-vt-';
 
 export const RESIZE_HANDLE_CLASS_NAME = 'resizeHandle';
 export const RESIZE_HANDLE_SELECTOR = `.${RESIZE_HANDLE_CLASS_NAME}`;
-
-export const SNAP_EFFECT_CONTAINER_ID = 'snap-effect-container';
-export const SNAP_EFFECT_ID = 'snap-effect';
 
 export const STARS_ICON_PLACEHOLDER = '⭐';
 export const STARS_CURRENCY_CODE = 'XTR';
@@ -237,6 +280,8 @@ export const API_THROTTLE_RESET_UPDATES = new Set([
 ]);
 
 export const LOCK_SCREEN_ANIMATION_DURATION_MS = 200;
+
+export const NOTIFICATION_MAX_VOLUME = 10;
 
 export const STICKER_SIZE_INLINE_DESKTOP_FACTOR = 13;
 export const STICKER_SIZE_INLINE_MOBILE_FACTOR = 11;
@@ -287,18 +332,24 @@ export const SVG_NAMESPACE = 'http://www.w3.org/2000/svg';
 export const SVG_EXTENSIONS = new Set(['svg', 'svgz']);
 
 export const VIDEO_WEBM_TYPE = 'video/webm';
+export const VIDEO_MP4_TYPE = 'video/mp4';
+export const JPEG_MIME_TYPE = 'image/jpeg';
 export const GIF_MIME_TYPE = 'image/gif';
 
 export const LOTTIE_STICKER_MIME_TYPE = 'application/x-tgsticker';
 export const VIDEO_STICKER_MIME_TYPE = VIDEO_WEBM_TYPE;
 
 export const SUPPORTED_PHOTO_CONTENT_TYPES = new Set([
-  'image/png', 'image/jpeg', GIF_MIME_TYPE,
+  'image/png', JPEG_MIME_TYPE, GIF_MIME_TYPE,
 ]);
 
 export const SUPPORTED_VIDEO_CONTENT_TYPES = new Set([
-  'video/mp4', 'video/quicktime',
+  VIDEO_MP4_TYPE, 'video/quicktime',
 ]);
+
+export const SUPPORTED_AVATAR_CONTENT_TYPES = [
+  ...SUPPORTED_PHOTO_CONTENT_TYPES, ...SUPPORTED_VIDEO_CONTENT_TYPES,
+].join(', ');
 
 export const SUPPORTED_AUDIO_CONTENT_TYPES = new Set([
   'audio/mp3',
@@ -364,6 +415,19 @@ export const WALLET_FIRST_TRANSFER_SUGGESTION = 'WALLET_FIRST_INCOMING_TRANSFER'
 // The item contract takes its fees from the attached amount, forwards the second one and returns the rest
 export const NFT_TRANSFER_ATTACHED_NANOS = 100_000_000n;
 export const NFT_TRANSFER_FORWARD_NANOS = 10_000_000n;
+// 0.01 Gram
+export const MIN_SHOWN_WALLET_NANOS = 10_000_000n;
+// The most a server-built gift deposit may attach; the item contract returns the unspent part
+export const GIFT_DEPOSIT_MAX_NANOS = 1_000_000_000n;
+// The price range and the durations of an on-chain gift offer
+export const GIFT_ONCHAIN_OFFER_MIN_NANOS = 1_000_000_000n;
+export const GIFT_ONCHAIN_OFFER_MAX_NANOS = 1_000_000_000_000_000n;
+export const GIFT_ONCHAIN_OFFER_DURATION_HOURS = [6, 12, 24, 36, 48, 72];
+export const GIFT_ONCHAIN_OFFER_DEFAULT_DURATION_HOURS = 48;
+// As in the Android app, an offer shows the value its wallet sends rounded up to 0.0001 Gram
+export const GIFT_ONCHAIN_OFFER_DISPLAY_STEP_NANOS = 100_000n;
+// Errors with which the server refuses a typed or temporary payment password
+export const GIFT_PASSWORD_ERRORS = new Set(['TMP_PASSWORD_INVALID', 'PASSWORD_HASH_INVALID', 'SRP_PASSWORD_CHANGED']);
 export const TON_CONNECT_BAD_REQUEST_ERROR_CODE = 1;
 export const TON_CONNECT_MANIFEST_CONTENT_ERROR_CODE = 3;
 export const TON_CONNECT_UNKNOWN_APP_ERROR_CODE = 100;
@@ -510,7 +574,7 @@ export const DEFAULT_GIFT_PROFILE_FILTER_OPTIONS: GiftProfileFilterOptions = {
 } as const;
 
 export const DEFAULT_RESALE_GIFTS_FILTER_OPTIONS: ResaleGiftsFilterOptions = {
-  sortType: 'byDate',
+  sortType: 'byPrice',
 };
 
 export const ACCOUNT_TTL_OPTIONS = [1, 3, 6, 12, 18, 24];

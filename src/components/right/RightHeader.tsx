@@ -441,6 +441,7 @@ const RightHeader = ({
                     round
                     color="danger"
                     size="smaller"
+                    isText
                     ariaLabel={lang('Delete')}
                     onClick={openDeleteDialog}
                     iconName="delete"
@@ -672,6 +673,7 @@ const RightHeader = ({
         size="smaller"
         onClick={handleClose}
         ariaLabel={isBackButton ? lang('Back') : lang('Close')}
+        testId="right-column-close"
       >
         <div className={buttonClassName} />
       </Button>

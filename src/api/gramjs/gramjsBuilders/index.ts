@@ -2,6 +2,7 @@ import { Api as GramJs } from '../../../lib/gramjs';
 import { generateRandomBigInt, generateRandomBytes, readBigIntFromBuffer } from '../../../lib/gramjs/Helpers';
 
 import type {
+  ApiAiComposeStyle,
   ApiAudio,
   ApiBirthday,
   ApiBotApp,
@@ -18,8 +19,10 @@ import type {
   ApiInputPrivacyRules,
   ApiInputReplyInfo,
   ApiInputStorePaymentPurpose,
+  ApiInputStoryMediaArea,
   ApiInputSuggestedPostInfo,
   ApiLocation,
+  ApiMediaAreaCoordinates,
   ApiMessageEntity,
   ApiMessagePoll,
   ApiNewMediaTodo,
@@ -32,6 +35,7 @@ import type {
   ApiReportReason,
   ApiRequestInputInvoice,
   ApiRequestInputSavedStarGift,
+  ApiRequestInputShareTheme,
   ApiSendMessageAction,
   ApiSticker,
   ApiStory,
@@ -39,6 +43,7 @@ import type {
   ApiThemeParameters,
   ApiTypeCurrencyAmount,
   ApiVideo,
+  ApiWalletCardSticker,
   MediaContent,
 } from '../../types';
 import {
@@ -46,11 +51,13 @@ import {
 } from '../../types';
 
 import { CHANNEL_ID_BASE, DEFAULT_STATUS_ICON_ID, STARS_CURRENCY_CODE } from '../../../config';
+import { toBounceableAddress } from '../../../lib/ton/address';
 import { writeUint32LE } from '../../../util/encoding/buffer';
 import { getMtpEphemeralMessageId } from '../../../util/keys/messageKey';
 import { deserializeBytes } from '../helpers/misc';
 import localDb from '../localDb';
 import { buildInputDocument, buildInputPhoto } from './media';
+import { buildMtpRichText } from './richContent';
 
 export { buildInputRichMessage } from './richContent';
 export { buildInputDocument, buildInputPhoto } from './media';
@@ -962,6 +969,48 @@ export function buildInputReaction(reaction?: ApiReactionWithPaid) {
   }
 }
 
+export function buildInputMediaArea(area: ApiInputStoryMediaArea): GramJs.TypeMediaArea {
+  const coordinates = buildMediaAreaCoordinates(area.coordinates);
+
+  switch (area.type) {
+    case 'url':
+      return new GramJs.MediaAreaUrl({ coordinates, url: area.url });
+    case 'suggestedReaction':
+      return new GramJs.MediaAreaSuggestedReaction({
+        coordinates,
+        reaction: buildInputReaction(area.reaction),
+        dark: area.isDark || undefined,
+        flipped: area.isFlipped || undefined,
+      });
+    case 'weather':
+      return new GramJs.MediaAreaWeather({
+        coordinates,
+        emoji: area.emoji,
+        temperatureC: area.temperatureC,
+        color: area.color,
+      });
+    case 'channelPost':
+      return new GramJs.InputMediaAreaChannelPost({
+        coordinates,
+        channel: buildInputChannel(area.channel.id, area.channel.accessHash),
+        msgId: area.messageId,
+      });
+  }
+}
+
+export function buildMediaAreaCoordinates({
+  x, y, width, height, rotation, radius,
+}: ApiMediaAreaCoordinates) {
+  return new GramJs.MediaAreaCoordinates({
+    x,
+    y,
+    w: width,
+    h: height,
+    rotation,
+    radius,
+  });
+}
+
 export function buildInputChatReactions(chatReactions?: ApiChatReactions) {
   if (chatReactions?.type === 'all') {
     return new GramJs.ChatReactionsAll({
@@ -1009,6 +1058,15 @@ export function buildInputAiComposeTone(tone: ApiInputAiComposeTone): GramJs.Typ
   }
 }
 
+export function buildInputAiComposeStyle(style: ApiAiComposeStyle) {
+  return new GramJs.InputAiComposeStyle({
+    tone: style.tone ? buildInputAiComposeTone(style.tone) : undefined,
+    toLang: style.translateToLang,
+    emojify: style.isEmojify,
+    proofread: style.shouldProofread,
+  });
+}
+
 export function buildInputTextWithEntities(formatted: ApiFormattedText) {
   return new GramJs.TextWithEntities({
     text: formatted.text,
@@ -1039,16 +1097,23 @@ export function buildInputReplyTo(replyInfo: ApiInputReplyInfo) {
 
   if (replyInfo.type === 'message') {
     const {
-      replyToMsgId, replyToTopId, replyToPeerId, quoteText, quoteOffset, monoforumPeerId,
+      replyToMsgId, replyToTopId, replyToPeerId, quoteText, quoteRich, quoteOffset, monoforumPeerId, todoItemId,
+      pollOption,
     } = replyInfo;
+    const mtpQuoteRich = quoteRich?.map(buildMtpRichText);
+    const validQuoteRich = mtpQuoteRich?.length && mtpQuoteRich.every((text) => text !== undefined)
+      ? mtpQuoteRich : undefined;
     return new GramJs.InputReplyToMessage({
       replyToMsgId,
       topMsgId: replyToTopId,
       replyToPeerId: replyToPeerId ? buildInputPeerFromLocalDb(replyToPeerId)! : undefined,
       monoforumPeerId: monoforumPeerId ? buildInputPeerFromLocalDb(monoforumPeerId)! : undefined,
-      quoteText: quoteText?.text,
-      quoteEntities: quoteText?.entities?.map(buildMtpMessageEntity),
-      quoteOffset,
+      quoteText: validQuoteRich ? undefined : quoteText?.text,
+      quoteEntities: validQuoteRich ? undefined : quoteText?.entities?.map(buildMtpMessageEntity),
+      quoteRich: validQuoteRich,
+      quoteOffset: validQuoteRich || quoteText ? quoteOffset : undefined,
+      todoItemId,
+      pollOption: pollOption !== undefined ? deserializeBytes(pollOption) : undefined,
     });
   }
 
@@ -1126,6 +1191,10 @@ export function buildInputPrivacyRules(
         privacyRules.push(new GramJs.InputPrivacyValueAllowContacts());
         break;
 
+      case 'closeFriends':
+        privacyRules.push(new GramJs.InputPrivacyValueAllowCloseFriends());
+        break;
+
       case 'nonContacts':
         privacyRules.push(new GramJs.InputPrivacyValueDisallowContacts());
         break;
@@ -1152,6 +1221,22 @@ export function buildInputSavedStarGift(inputGift: ApiRequestInputSavedStarGift)
   });
 }
 
+export function buildInputShareTheme(theme?: ApiRequestInputShareTheme) {
+  switch (theme?.type) {
+    case 'emojiBackdrop':
+      return new GramJs.ShareThemeEmojiBackdrop({
+        backdropId: theme.backdropId,
+        emojis: theme.emojis.length ? theme.emojis.map(buildInputReaction) : undefined,
+      });
+    case 'gift':
+      return new GramJs.InputShareThemeGift({
+        stargift: buildInputSavedStarGift(theme.inputGift),
+      });
+    default:
+      return new GramJs.ShareThemeDefault();
+  }
+}
+
 export function buildInputProfileTab(profileTab: ApiProfileTab) {
   switch (profileTab) {
     case 'stories':
@@ -1175,4 +1260,17 @@ export function buildInputProfileTab(profileTab: ApiProfileTab) {
       return _exhaustiveCheck;
     }
   }
+}
+
+export function buildInputWalletCardSticker({ address, coordinates }: ApiWalletCardSticker) {
+  const {
+    x, y, width, height, rotation, radius,
+  } = coordinates;
+
+  return new GramJs.InputWalletCardSticker({
+    coordinates: new GramJs.MediaAreaCoordinates({
+      x, y, w: width, h: height, rotation, radius,
+    }),
+    nftAddress: toBounceableAddress(address),
+  });
 }

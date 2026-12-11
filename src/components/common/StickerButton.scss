@@ -1,3 +1,5 @@
+@use "../../styles/mixins";
+
 .StickerButton {
   --custom-emoji-size: 2.25rem;
   --premium-gradient: linear-gradient(88.39deg, #6C93FF -2.56%, #976FFF 51.27%, #DF69D1 107.39%);
@@ -14,7 +16,7 @@
   background: transparent no-repeat center;
   background-size: contain;
 
-  transition: background-color 0.15s ease, opacity 0.3s ease !important;
+  transition: background-color var(--message-color-transition-duration, 0.15s) ease, opacity 0.3s ease !important;
 
   &.custom-emoji {
     width: var(--custom-emoji-size);
@@ -48,9 +50,13 @@
     font-weight: var(--font-weight-medium);
     color: var(--color-text-secondary);
 
-    background-color: var(--color-chat-hover);
+    background-color: var(--color-interactive-element-hover);
 
-    transition: background-color 0.15s ease;
+    @include mixins.without-glass {
+      background-color: var(--color-chat-hover);
+    }
+
+    transition: background-color var(--message-color-transition-duration, 0.15s) ease;
 
     &:hover {
       background-color: rgba(var(--color-text-secondary-rgb), 0.16);

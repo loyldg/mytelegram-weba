@@ -11,6 +11,7 @@ import type {
   ApiTypeCurrencyAmount,
 } from '../../types';
 
+import { GIFT_PASSWORD_ERRORS, TON_CURRENCY_CODE } from '../../../config';
 import { buildApiChatFromPreview } from '../apiBuilders/chats';
 import {
   buildApiFormattedText,
@@ -36,6 +37,7 @@ import {
   buildApiUniqueStarGiftValueInfo,
 } from '../apiBuilders/payments';
 import { buildApiUser } from '../apiBuilders/users';
+import { getGiftTmpPassword, resetGiftTmpPassword, storeGiftTmpPassword } from '../giftTmpPassword';
 import {
   buildInputPeer,
   buildInputSavedStarGift,
@@ -43,8 +45,11 @@ import {
   buildInputUser,
   DEFAULT_PRIMITIVES } from '../gramjsBuilders';
 import { checkErrorType, wrapError } from '../helpers/misc';
-import { invokeRequest } from './client';
+import { getTmpPassword, invokeRequest } from './client';
 import { getTemporaryPaymentPassword } from './twoFaSettings';
+
+const GIFT_TMP_PASSWORD_PERIOD = 600;
+const TMP_PASSWORD_REQUIRED = { isPasswordRequired: true } as const;
 
 export async function fetchCheckCanSendGift({ giftId }: { giftId: string }) {
   const result = await invokeRequest(new GramJs.payments.CheckCanSendGift({
@@ -132,6 +137,8 @@ export async function fetchResaleGifts({
     sortByPrice: filter?.sortType === 'byPrice' || undefined,
     sortByNum: filter?.sortType === 'byNumber' || undefined,
     starsOnly: filter?.starsOnly || undefined,
+    tonOnly: filter?.tonOnly || undefined,
+    fragmentOnly: !forCraft ? filter?.fragmentOnly || undefined : undefined,
   };
 
   const result = await invokeRequest(new GramJs.payments.GetResaleStarGifts(params));
@@ -198,6 +205,20 @@ export function saveStarGift({
   return invokeRequest(new GramJs.payments.SaveStarGift({
     stargift: buildInputSavedStarGift(inputGift),
     unsave: shouldUnsave || undefined,
+  }));
+}
+
+// Shows a gift held in the wallet on the own profile, or hides it from every profile
+export function displayStarGift({
+  slug,
+  shouldDisplay,
+}: {
+  slug: string;
+  shouldDisplay?: boolean;
+}) {
+  return invokeRequest(new GramJs.payments.DisplayStarGift({
+    slug,
+    peer: shouldDisplay ? new GramJs.InputPeerSelf() : undefined,
   }));
 }
 
@@ -272,6 +293,7 @@ export async function fetchStarsTransactions({
   isInbound,
   isOutbound,
   isTon,
+  shouldIgnoreErrors,
 }: {
   peer?: ApiPeer;
   offset?: string;
@@ -279,6 +301,7 @@ export async function fetchStarsTransactions({
   isInbound?: boolean;
   isOutbound?: boolean;
   isTon?: boolean;
+  shouldIgnoreErrors?: boolean;
 }) {
   const inputPeer = peer ? buildInputPeer(peer.id, peer.accessHash) : new GramJs.InputPeerSelf();
   const result = await invokeRequest(new GramJs.payments.GetStarsTransactions({
@@ -288,7 +311,9 @@ export async function fetchStarsTransactions({
     inbound: isInbound || undefined,
     outbound: isOutbound || undefined,
     ton: isTon || undefined,
-  }));
+  }), {
+    shouldIgnoreErrors,
+  });
 
   if (!result) {
     return undefined;
@@ -607,6 +632,114 @@ export async function fetchStarGiftWithdrawalUrl({
   return undefined;
 }
 
+export async function withdrawStarGift({
+  inputGift,
+  shouldKeepOnProfile,
+  password,
+}: {
+  inputGift: ApiRequestInputSavedStarGift;
+  shouldKeepOnProfile?: boolean;
+  password?: string;
+}) {
+  try {
+    return await invokeWithGiftTmpPassword(password, (tmpPassword) => (
+      invokeRequest(new GramJs.payments.WithdrawStarGift({
+        keepOnProfile: shouldKeepOnProfile || undefined,
+        stargift: buildInputSavedStarGift(inputGift),
+        tmpPassword,
+      }), {
+        shouldThrow: true,
+      })
+    ));
+  } catch (err: unknown) {
+    if (!checkErrorType(err)) return undefined;
+
+    return wrapError(err);
+  }
+}
+
+export async function fetchTonAvailableBalance() {
+  const result = await invokeRequest(new GramJs.payments.GetStarsRevenueStats({
+    ton: true,
+    peer: new GramJs.InputPeerSelf(),
+  }), {
+    shouldIgnoreErrors: true,
+  });
+
+  if (!result) {
+    return undefined;
+  }
+
+  const { status } = result;
+  const availableBalance = buildApiCurrencyAmount(status.availableBalance);
+  if (availableBalance.currency !== TON_CURRENCY_CODE) {
+    return undefined;
+  }
+
+  return status.withdrawalEnabled ? availableBalance : { ...availableBalance, amount: 0n };
+}
+
+export async function withdrawTonRevenueToWallet({ password }: { password: string }) {
+  try {
+    const tmpPasswordResult = await getTemporaryPaymentPassword(password);
+
+    if (!tmpPasswordResult) {
+      return undefined;
+    }
+
+    if ('error' in tmpPasswordResult) {
+      return tmpPasswordResult;
+    }
+
+    const result = await invokeRequest(new GramJs.payments.WithdrawStarsRevenueToWallet({
+      ton: true,
+      peer: new GramJs.InputPeerSelf(),
+      tmpPassword: tmpPasswordResult.tmpPassword,
+    }), {
+      shouldThrow: true,
+    });
+
+    return result;
+  } catch (err: unknown) {
+    if (!checkErrorType(err)) return undefined;
+
+    return wrapError(err);
+  }
+}
+
+// Without a typed password the request goes with the stored temporary one, if it is still valid
+async function invokeWithGiftTmpPassword<T>(
+  password: string | undefined,
+  invoke: (tmpPassword: Uint8Array<ArrayBuffer>) => Promise<T>,
+): Promise<T | typeof TMP_PASSWORD_REQUIRED> {
+  const storedTmpPassword = password ? undefined : getGiftTmpPassword();
+  if (!password && !storedTmpPassword) return TMP_PASSWORD_REQUIRED;
+
+  const tmpPassword = storedTmpPassword || await issueGiftTmpPassword(password!);
+
+  try {
+    return await invoke(tmpPassword);
+  } catch (err: unknown) {
+    // A gift request carries only the temporary password, so a password error means the server refused it
+    if (!(err instanceof RPCError) || !GIFT_PASSWORD_ERRORS.has(err.errorMessage)) throw err;
+
+    if (getGiftTmpPassword() === tmpPassword) resetGiftTmpPassword();
+
+    if (storedTmpPassword) return TMP_PASSWORD_REQUIRED;
+
+    throw err;
+  }
+}
+
+async function issueGiftTmpPassword(password: string) {
+  const result = await getTmpPassword(password, GIFT_TMP_PASSWORD_PERIOD);
+  if (!(result instanceof GramJs.account.TmpPassword)) throw new Error('Temporary password is not issued');
+
+  storeGiftTmpPassword(result.tmpPassword, result.validUntil);
+
+  return result.tmpPassword;
+}
+
 export async function fetchStarGiftCollections({
   peer,
   hash,
@@ -639,6 +772,12 @@ export function resolveStarGiftOffer({
     offerMsgId,
     decline: shouldDecline || undefined,
   }), {
+    shouldReturnTrue: true,
+  });
+}
+
+export function declineStarGiftOnchainOffer({ offerMsgId }: { offerMsgId: number }) {
+  return invokeRequest(new GramJs.payments.DeclineStarGiftOnchainOffer({ offerMsgId }), {
     shouldReturnTrue: true,
   });
 }

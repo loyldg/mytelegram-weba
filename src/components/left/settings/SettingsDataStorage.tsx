@@ -4,16 +4,16 @@ import { getActions, withGlobal } from '../../../global';
 import type { AccountSettings } from '../../../types';
 
 import { AUTODOWNLOAD_FILESIZE_MB_LIMITS } from '../../../config';
-import { purgeClearableCache } from '../../../util/cacheApi';
 import { pick } from '../../../util/iteratees';
+import { clearMediaCache } from '../../../util/settingsActions';
 
 import useHistoryBack from '../../../hooks/useHistoryBack';
 import useLang from '../../../hooks/useLang';
 import useLastCallback from '../../../hooks/useLastCallback';
 
 import Island, { IslandTitle } from '../../gili/layout/Island';
+import Row, { RowDividerInset, RowIcon } from '../../gili/layout/Row';
 import Checkbox from '../../ui/Checkbox';
-import ListItem from '../../ui/ListItem';
 import RangeSlider from '../../ui/RangeSlider';
 
 type OwnProps = {
@@ -54,13 +54,17 @@ const SettingsDataStorage = ({
   autoLoadFileMaxSizeMb,
   onReset,
 }: OwnProps & StateProps) => {
-  const { setSettingOption, showNotification } = getActions();
+  const { setSettingOption } = getActions();
 
   const lang = useLang();
 
   useHistoryBack({
     isActive,
     onBack: onReset,
+  });
+
+  const handleClearMediaCache = useLastCallback(() => {
+    clearMediaCache();
   });
 
   const renderFileSizeCallback = useLastCallback((value: number) => {
@@ -72,13 +76,6 @@ const SettingsDataStorage = ({
 
   const handleFileSizeChange = useLastCallback((value: number) => {
     setSettingOption({ autoLoadFileMaxSizeMb: AUTODOWNLOAD_FILESIZE_MB_LIMITS[value] });
-  });
-
-  const handlePurge = useLastCallback(() => {
-    purgeClearableCache();
-    showNotification({
-      message: { key: 'SettingsDataClearMediaDone' },
-    });
   });
 
   function renderContentSizeSlider() {
@@ -164,18 +161,13 @@ const SettingsDataStorage = ({
         canAutoLoadFileInChannels,
       )}
       <Island>
-        <ListItem
-          onClick={handlePurge}
-          icon="delete"
-          multiline
-        >
-          <span className="title">
-            {lang('SettingsDataClearMediaCache')}
-          </span>
-          <span className="subtitle">
-            {lang('SettingsDataClearMediaCacheDescription')}
-          </span>
-        </ListItem>
+        <Row
+          before={<RowIcon name="delete" />}
+          title={lang('SettingsDataClearMediaCache')}
+          subtitle={lang('SettingsDataClearMediaCacheDescription')}
+          dividerInset={RowDividerInset.IconRegular}
+          onClick={handleClearMediaCache}
+        />
       </Island>
     </div>
   );

@@ -49,7 +49,9 @@
   gap: 0.125rem;
   align-content: start;
 
-  background-color: var(--color-background);
+  @include mixins.without-glass {
+    background-color: var(--color-background);
+  }
 }
 
 .gifButton {

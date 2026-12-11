@@ -1,11 +1,12 @@
 import type { ThreadId, ThreadReadState, WebPageMediaSize } from '../../types';
+import type { MediaEditDocument } from '../../types/mediaEditor';
 import type {
   ApiBotInlineMediaResult,
   ApiBotInlineResult,
   ApiWebDocument,
 } from './bots';
 import type { ApiChatAdminRights } from './chats';
-import type { ApiInstantViewPage } from './instantView';
+import type { ApiInstantViewPage, ApiRichText } from './instantView';
 import type { ApiMessageAction } from './messageActions';
 import type { ApiAttachment, ApiPeerNotifySettings, ApiRestrictionReason } from './misc';
 import type {
@@ -134,12 +135,18 @@ export interface ApiVideo {
   previewPhotoSizes?: ApiPhotoSize[];
   blobUrl?: string;
   previewBlobUrl?: string;
+  editPreview?: {
+    blobUrl: string;
+    mimeType: string;
+    document: MediaEditDocument;
+  };
   size: number;
   noSound?: boolean;
   waveform?: number[];
   timestamp?: number;
   altVideos?: ApiVideo[];
   storyboardInfo?: StoryboardInfo;
+  cover?: ApiPhoto;
 }
 
 export interface ApiAudio {
@@ -403,6 +410,20 @@ export interface ApiMediaTodo {
   completions?: ApiTodoCompletion[];
 }
 
+export interface ApiWidget {
+  mediaType: 'widget';
+  width: number;
+  height: number;
+  html?: string;
+  isCopy?: true;
+  canQuery?: true;
+  canBackgroundQuery?: true;
+  chatData?: string;
+  publicData?: string;
+  publicDataHash?: string;
+  widgetId?: string;
+}
+
 export type ApiNewMediaTodo = {
   todo: ApiTodoList;
 };
@@ -473,10 +494,16 @@ export interface ApiMessageReplyInfo {
   replyToPeerId?: string;
   replyFrom?: ApiMessageForwardInfo;
   replyMedia?: MediaContent;
+  // A snapshot of the replied link preview, kept apart from the shared pages so it never replaces a fresher one
+  replyWebPage?: ApiWebPage;
   replyToTopId?: number;
   isForumTopic?: true;
   isQuote?: true;
+  todoItemId?: number;
+  pollOption?: string;
+  replyOptionText?: ApiFormattedText;
   quoteText?: ApiFormattedText;
+  quoteRich?: ApiRichText[];
   quoteOffset?: number;
 }
 
@@ -498,7 +525,10 @@ export interface ApiInputMessageReplyInfo {
   replyToPeerId?: string;
   monoforumPeerId?: string;
   quoteText?: ApiFormattedText;
+  quoteRich?: ApiRichText[];
   quoteOffset?: number;
+  todoItemId?: number;
+  pollOption?: string;
 }
 
 export interface ApiInputEphemeralReplyInfo {
@@ -663,7 +693,6 @@ export enum ApiMessageEntityTypes {
   Spoiler = 'MessageEntitySpoiler',
   CustomEmoji = 'MessageEntityCustomEmoji',
   Timestamp = 'MessageEntityTimestamp',
-  QuoteFocus = 'MessageEntityQuoteFocus',
   FormattedDate = 'MessageEntityFormattedDate',
   Unknown = 'MessageEntityUnknown',
   DiffInsert = 'MessageEntityDiffInsert',
@@ -694,6 +723,15 @@ export type ApiInputAiComposeTone = {
 } | {
   type: 'singleUse';
   customPrompt: string;
+};
+
+export type ApiSavedAiComposeTone = Exclude<ApiInputAiComposeTone, { type: 'singleUse' }>;
+
+export type ApiAiComposeStyle = {
+  tone?: ApiSavedAiComposeTone;
+  translateToLang?: string;
+  isEmojify?: true;
+  shouldProofread?: true;
 };
 
 export interface ApiAiComposeToneExample {
@@ -737,6 +775,7 @@ export type MediaContent = {
   contact?: ApiContact;
   pollId?: string;
   todo?: ApiMediaTodo;
+  widget?: ApiWidget;
   action?: ApiMessageAction;
   webPage?: ApiMessageWebPage;
   audio?: ApiAudio;
@@ -806,6 +845,7 @@ export interface ApiMessage {
   keyboardPlaceholder?: string;
   isKeyboardSingleUse?: boolean;
   isKeyboardSelective?: boolean;
+  isKeyboardFullHeight?: boolean;
   viaBotId?: string;
   viaBusinessBotId?: string;
   guestChatViaId?: string;
@@ -1069,6 +1109,7 @@ export type ApiLocalButtonAction =
   { type: 'suggestedMessage'; buttonType: 'approve' | 'decline' | 'suggestChanges'; disabled?: boolean }
   | { type: 'openThread' }
   | { type: 'giftOffer'; buttonType: 'accept' | 'reject' }
+  | { type: 'giftOnchainOffer'; buttonType: 'review' | 'withdraw' }
   | { type: 'noForwardsRequest'; buttonType: 'accept' | 'reject' };
 
 export type ApiKeyboardButton = {
@@ -1083,6 +1124,9 @@ export type KeyboardButtonSuggestedMessage = ApiKeyboardButton & {
 export type KeyboardButtonGiftOffer = ApiKeyboardButton & {
   action: Extract<ApiLocalButtonAction, { type: 'giftOffer' }>;
 };
+export type KeyboardButtonGiftOnchainOffer = ApiKeyboardButton & {
+  action: Extract<ApiLocalButtonAction, { type: 'giftOnchainOffer' }>;
+};
 export type KeyboardButtonNoForwardsRequest = ApiKeyboardButton & {
   action: Extract<ApiLocalButtonAction, { type: 'noForwardsRequest' }>;
 };
@@ -1092,6 +1136,7 @@ export type ApiReplyKeyboard = {
   keyboardPlaceholder?: string;
   isKeyboardSingleUse?: boolean;
   isKeyboardSelective?: boolean;
+  isKeyboardFullHeight?: boolean;
 } & Partial<Record<'inlineButtons' | 'keyboardButtons', ApiKeyboardButtons>>;
 
 export type ApiTranscription = {
@@ -1221,6 +1266,12 @@ export interface ApiTopicWithState {
   topic: ApiTopic;
   readState?: ThreadReadState;
   lastMessageId?: number;
+}
+
+export interface ApiChatTopicsState {
+  chatId: string;
+  topics: ApiTopicWithState[];
+  deletedTopicIds: number[];
 }
 
 export const MAIN_THREAD_ID = -1;

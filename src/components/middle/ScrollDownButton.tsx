@@ -4,7 +4,7 @@ import type { IconName } from '../../types/icons';
 import type { RegularLangKey } from '../../types/language';
 
 import buildClassName from '../../util/buildClassName';
-import { formatIntegerCompact } from '../../util/textFormat';
+import { formatIntegerCompact } from '../../util/text/textFormat';
 
 import useContextMenuHandlers from '../../hooks/useContextMenuHandlers';
 import useLang from '../../hooks/useLang';
@@ -22,6 +22,7 @@ type OwnProps = {
   onClick: VoidFunction;
   onReadAll?: VoidFunction;
   className?: string;
+  testId?: string;
 };
 
 const ScrollDownButton = ({
@@ -31,6 +32,7 @@ const ScrollDownButton = ({
   onClick,
   onReadAll,
   className,
+  testId,
 }: OwnProps) => {
   const lang = useLang();
 
@@ -43,7 +45,7 @@ const ScrollDownButton = ({
   } = useContextMenuHandlers(ref, !onReadAll);
 
   return (
-    <div className={buildClassName(styles.root, className)} ref={ref}>
+    <div className={buildClassName(styles.root, className)} ref={ref} data-testid={testId}>
       <Button
         color="secondary"
         round

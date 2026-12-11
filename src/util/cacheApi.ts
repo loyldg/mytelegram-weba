@@ -3,8 +3,10 @@ import {
   MEDIA_CACHE_NAME,
   MEDIA_CACHE_NAME_AVATARS,
   MEDIA_PROGRESSIVE_CACHE_NAME,
+  SNAPSHOT_CACHE_NAME,
 } from '../config';
 import { yieldToMain } from './browser/scheduler';
+import { getSafeMimeType } from './media/safeMimeType';
 import { loadPasscodeMeta, requestPasscodeStateLock } from './passcode/meta';
 import { ACCOUNT_SLOT } from './multiaccount';
 
@@ -18,12 +20,8 @@ const CLEANUP_INTERVAL = 1 * 60 * 60 * 1000; // 1 hour
 const CLEARABLE_CACHE_NAMES = [MEDIA_CACHE_NAME, MEDIA_CACHE_NAME_AVATARS, MEDIA_PROGRESSIVE_CACHE_NAME];
 const CACHE_KEY_BASE = `${self.location.origin}/`;
 
-void cleanup(CLEARABLE_CACHE_NAMES).catch(() => undefined);
-setInterval(() => {
-  void cleanup(CLEARABLE_CACHE_NAMES).catch(() => undefined);
-}, CLEANUP_INTERVAL);
-
 let isSupported: boolean | undefined;
+let cleanupInterval: number | undefined;
 
 export async function isCacheApiSupported() {
   if (!cacheApi) return false;
@@ -45,23 +43,23 @@ function getAccountScopedCacheName(cacheName: string) {
 }
 
 export async function fetch(
-  cacheName: string, key: string, type: Type, isHtmlAllowed = false,
+  cacheName: string, key: string, type: Type,
 ) {
-  return fetchFromCache(getAccountScopedCacheName(cacheName), key, type, isHtmlAllowed);
+  return fetchFromCache(getAccountScopedCacheName(cacheName), key, type);
 }
 
 export async function fetchShared(
-  cacheName: string, key: string, type: Type, isHtmlAllowed = false,
+  cacheName: string, key: string, type: Type,
 ) {
-  return fetchFromCache(cacheName, key, type, isHtmlAllowed);
+  return fetchFromCache(cacheName, key, type);
 }
 
 export async function fetchFromAccountScopes(
-  cacheName: string, key: string, type: Type, isHtmlAllowed = false,
+  cacheName: string, key: string, type: Type,
 ) {
   const accountCacheNames = await getAccountScopedCacheNames(cacheName);
   for (const accountCacheName of accountCacheNames) {
-    const result = await fetchFromCache(accountCacheName, key, type, isHtmlAllowed);
+    const result = await fetchFromCache(accountCacheName, key, type);
     if (result !== undefined) return result;
   }
 
@@ -69,13 +67,13 @@ export async function fetchFromAccountScopes(
 }
 
 export async function fetchFromCurrentAccountScope(
-  cacheName: string, key: string, type: Type, isHtmlAllowed = false,
+  cacheName: string, key: string, type: Type,
 ) {
-  return fetchFromCache(getAccountScopedCacheName(cacheName), key, type, isHtmlAllowed);
+  return fetchFromCache(getAccountScopedCacheName(cacheName), key, type);
 }
 
 async function fetchFromCache(
-  resolvedCacheName: string, key: string, type: Type, isHtmlAllowed: boolean,
+  resolvedCacheName: string, key: string, type: Type,
 ) {
   if (!cacheApi) {
     return undefined;
@@ -110,21 +108,8 @@ async function fetchFromCache(
           return undefined;
         }
 
-        const blob = await response.blob();
-        const shouldRecreate = !blob.type || (!isHtmlAllowed && blob.type.includes('html'));
-        // iOS Safari fails to preserve `type` in cache
-        let resolvedType = blob.type || contentType;
-
-        if (!(shouldRecreate && resolvedType)) {
-          return blob;
-        }
-
-        // Prevent HTML-in-video attacks (for files that were cached before fix)
-        if (!isHtmlAllowed) {
-          resolvedType = resolvedType.replace(/html/gi, '');
-        }
-
-        return new Blob([blob], { type: resolvedType });
+        // Entries saved before the allowlist may hold a scriptable type
+        return new Blob([await response.blob()], { type: getSafeMimeType(contentType || '') });
       }
       case Type.Json:
         return await response.json();
@@ -234,7 +219,17 @@ async function clearCache(resolvedCacheName: string) {
   }
 }
 
-export async function cleanup(cacheNames: string[]) {
+// The sweep reads every cached entry, so only the main thread runs it, once started after the app loads
+export function startCacheCleanup() {
+  if (cleanupInterval) return;
+
+  void cleanup(CLEARABLE_CACHE_NAMES).catch(() => undefined);
+  cleanupInterval = self.setInterval(() => {
+    void cleanup(CLEARABLE_CACHE_NAMES).catch(() => undefined);
+  }, CLEANUP_INTERVAL);
+}
+
+async function cleanup(cacheNames: string[]) {
   if (!cacheApi) return;
   if (await loadPasscodeMeta()) return;
 
@@ -285,15 +280,15 @@ async function getAccountScopedCacheNames(cacheName: string) {
 }
 
 function buildCacheRequest(key: string) {
-  // To avoid the error "Request scheme 'webdocument' is unsupported"
-  const normalizedKey = key.replace(/:/g, '_');
-  return new Request(new URL(normalizedKey, CACHE_KEY_BASE));
+  // Encoded as one path segment, so `:` and bot-supplied `../` cannot make keys collide
+  return new Request(new URL(encodeURIComponent(key), CACHE_KEY_BASE));
 }
 
 function isPasscodeProtectedCache(cacheName: string) {
   return [
     ...CLEARABLE_CACHE_NAMES,
     CUSTOM_BG_CACHE_NAME,
+    SNAPSHOT_CACHE_NAME,
   ].some((name) => cacheName === name || cacheName.startsWith(`${name}_`));
 }
 

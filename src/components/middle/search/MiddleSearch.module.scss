@@ -2,11 +2,11 @@
 
 .root {
   --color-reaction: var(--color-background-secondary);
-  --hover-color-reaction: var(--color-background-secondary-accent);
+  --color-reaction-hover: var(--color-background-secondary-accent);
   --text-color-reaction: var(--color-text-secondary);
   --color-reaction-chosen: var(--color-primary);
   --text-color-reaction-chosen: #FFFFFF;
-  --hover-color-reaction-chosen: var(--color-primary-shade);
+  --color-reaction-chosen-hover: var(--color-primary-shade);
 
   pointer-events: none;
 
@@ -45,19 +45,48 @@
   padding-left: max(0.25rem, env(safe-area-inset-left));
   border-radius: 2rem;
 
-  opacity: 0;
-  background-color: var(--color-background);
-  box-shadow: var(--shadow-island);
+  // On a pseudo-element, as the desktop results dropdown inside it blurs too
+  @include mixins.glass-surface;
+
+  box-shadow: none;
 
   /* stylelint-disable-next-line plugin/no-low-performance-animation-properties */
-  transition: opacity 200ms ease-in-out, top var(--top-stack-transition);
+  transition: box-shadow 200ms ease-in-out, top var(--top-stack-transition);
+
+  // The glass, shadow and content fade separately, as opacity on the header would cut its glass off
+  // from the backdrop
+  &::before,
+  .avatar,
+  .input,
+  .icons {
+    opacity: 0;
+  }
+
+  &::before,
+  .avatar,
+  .icons {
+    transition: opacity 200ms ease-in-out;
+  }
 
   .active & {
-    opacity: 1;
+    box-shadow: var(--shadow-glass);
+
+    &::before,
+    .avatar,
+    .input,
+    .icons {
+      opacity: 1;
+    }
   }
 
   :global(body.no-page-transitions) & {
-    transition: none !important;
+    &,
+    &::before,
+    .avatar,
+    .input,
+    .icons {
+      transition: none !important;
+    }
   }
 
   :global(body.is-tauri.is-macos) & {
@@ -65,7 +94,7 @@
   }
 
   @media (min-width: 1276px) {
-    /* stylelint-disable-next-line @stylistic/max-line-length */
+    /* stylelint-disable-next-line @stylistic/scss/max-line-length */
     width: calc(100% - var(--right-column-width) - var(--middle-panel-inline-padding) * 2);
 
     :global(#Main.right-column-open) & {
@@ -93,22 +122,32 @@
   margin-left: 0.25rem;
   border: none;
 
+  // A translucent field on the header's glass
+  background-color: var(--color-interactive-element-rest);
+
   transition-timing-function: ease-in-out;
   transition-duration: 200ms;
-  transition-property: background-color, box-shadow, border-radius;
+  transition-property: opacity, background-color, box-shadow, border-radius;
 
   .mobile & {
     margin: 0;
   }
 }
 
-.focused .input {
-  box-shadow: 0 0 0.625rem 0 var(--color-default-shadow);
+// Focused and expanded fields rise as denser glass, on a pseudo-element as the desktop dropdown inside blurs too
+.focused .input,
+.input:global(.has-focus),
+.withDropdown {
+  @include mixins.glass-surface($tint: max(var(--glass-tint), 90%));
+
+  background-color: transparent;
 }
 
-.withDropdown {
-  background-color: var(--color-background);
-  box-shadow: 0 0 0.625rem 0 var(--color-default-shadow);
+// Without glass, the field keeps its resting fill until its input takes focus
+.focused .input:not(:global(.has-focus)):not(.withDropdown)::before {
+  @include mixins.without-glass {
+    background-color: var(--color-interactive-element-rest);
+  }
 }
 
 .adaptSearchBorders {
@@ -133,9 +172,9 @@
   border-bottom-right-radius: 1.375rem;
   border-bottom-left-radius: 1.375rem;
 
-  background-color: var(--color-background);
-  clip-path: inset(0 -0.625rem -0.625rem -0.625rem); // Hide top shadow
-  box-shadow: 0 0 0.625rem 0 var(--color-default-shadow);
+  clip-path: inset(0 -1.25rem -1.25rem); // Hide top shadow
+
+  @include mixins.glass-fill($tint: max(var(--glass-tint), 90%));
 
   transition-duration: 200ms;
   /* stylelint-disable-next-line plugin/no-low-performance-animation-properties */
@@ -145,7 +184,7 @@
   .mobile & {
     // Detached card hanging under the floating search island, like the desktop dropdown.
     position: absolute;
-    /* stylelint-disable-next-line @stylistic/max-line-length */
+    /* stylelint-disable-next-line @stylistic/scss/max-line-length */
     top: calc(var(--middle-panel-inline-padding) + var(--middle-header-player-height, 0px) + var(--middle-header-height) + var(--middle-header-gap));
     right: 0;
     bottom: auto;
@@ -230,7 +269,7 @@
 
 .fromTag {
 
-  --color-chat-hover: var(--color-borders);
+  --color-interactive-element-rest: var(--color-borders);
 
   display: flex;
   gap: 0.25rem;
@@ -302,8 +341,8 @@
   padding-left: max(1rem, env(safe-area-inset-left));
   border-radius: var(--border-radius-messages);
 
-  background-color: var(--color-background);
-  box-shadow: var(--shadow-island);
+  // On a pseudo-element, as the navigation buttons above it blur too
+  @include mixins.glass-surface;
 
   transition: transform 200ms ease-in-out;
 
@@ -328,7 +367,23 @@
 }
 
 .navigationButton {
+  @include mixins.glass-fill;
+
   transition-property: background-color, color, filter;
+
+  // Hovered and pressed buttons keep the accent fill of the layered `secondary` color
+  &:not(.navigationDisabled) {
+    &:active,
+    &:focus {
+      background-color: revert-layer;
+    }
+
+    @media (hover: hover) {
+      &:hover {
+        background-color: revert-layer;
+      }
+    }
+  }
 }
 
 .navigationDisabled {
@@ -341,11 +396,5 @@
   }
   to {
     transform: translateY(0);
-  }
-}
-
-.memberItem {
-  :global(.ListItem-button) {
-    padding: 0.375rem 0.75rem !important;
   }
 }

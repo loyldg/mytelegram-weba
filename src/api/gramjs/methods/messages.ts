@@ -9,6 +9,7 @@ import type {
   TranslationTone,
 } from '../../../types';
 import type {
+  ApiAiComposeStyle,
   ApiAttachment,
   ApiAudio,
   ApiChat,
@@ -48,21 +49,16 @@ import {
 
 import {
   DEBUG,
-  GIF_MIME_TYPE,
   MAX_INT_32,
   MENTION_UNREAD_SLICE,
   MESSAGE_ID_REQUIRED_ERROR,
   POLL_UNREAD_SLICE,
   REACTION_UNREAD_SLICE,
-  SUPPORTED_PHOTO_CONTENT_TYPES,
-  SUPPORTED_VIDEO_CONTENT_TYPES,
 } from '../../../config';
 import buildUploadingMedia from '../../../util/buildUploadingMedia';
-import { fetchFile } from '../../../util/files';
-import { compact, omit, split } from '../../../util/iteratees';
+import { omit, split } from '../../../util/iteratees';
 import { getMessageKey, getMtpEphemeralMessageId } from '../../../util/keys/messageKey';
 import { getServerTime } from '../../../util/serverTime';
-import { interpolateArray } from '../../../util/waveform';
 import { API_GENERAL_ID_LIMIT, PINNED_MESSAGES_LIMIT } from '../../../limits';
 import {
   buildApiChatFromPreview,
@@ -105,6 +101,7 @@ import {
 import { getApiChatIdFromMtpPeer } from '../apiBuilders/peers';
 import { buildApiUser, buildApiUserStatuses } from '../apiBuilders/users';
 import {
+  buildInputAiComposeStyle,
   buildInputAiComposeTone,
   buildInputChannel,
   buildInputDocument,
@@ -133,17 +130,17 @@ import {
   deserializeBytes,
   resolveMessageApiChatId,
 } from '../helpers/misc';
+import { buildInputPhotoFromPhoto, uploadAttachment, uploadVideoCover } from '../helpers/uploadMedia';
 import localDb from '../localDb';
 import { sendApiUpdate } from '../updates/apiUpdateEmitter';
 import { processMessageAndUpdateThreadInfo } from '../updates/entityProcessor';
 import { processAffectedHistory, updateChannelState } from '../updates/updateManager';
 import { requestChatUpdate } from './chats';
 import {
-  handleGramJsUpdate, invokeRequest, invokeRequestBeacon, repairFileReference, uploadFile,
+  dispatchErrorUpdate, handleGramJsUpdate, invokeRequest, invokeRequestBeacon, repairFileReference,
 } from './client';
 
 const FAST_SEND_TIMEOUT = 1000;
-const INPUT_WAVEFORM_LENGTH = 63;
 
 type TranslateTextParams = ({
   text: ApiFormattedText[];
@@ -521,7 +518,7 @@ export function sendApiMessage(
     }
     if (!media && attachment) {
       try {
-        media = await uploadMedia(localMessage, attachment, onProgress!);
+        media = await uploadMedia(chat, localMessage, attachment, onProgress!);
       } catch (err) {
         if (DEBUG) {
           // eslint-disable-next-line no-console
@@ -542,10 +539,10 @@ export function sendApiMessage(
     } else if (poll) {
       try {
         const attachedMedia = poll.attachedMedia
-          ? await uploadMedia(localMessage, poll.attachedMedia, onProgress!)
+          ? await uploadMedia(chat, localMessage, poll.attachedMedia, onProgress!)
           : undefined;
         const solutionMedia = poll.solutionMedia
-          ? await uploadMedia(localMessage, poll.solutionMedia, onProgress!)
+          ? await uploadMedia(chat, localMessage, poll.solutionMedia, onProgress!)
           : undefined;
 
         media = buildInputPoll(poll, randomId, {
@@ -685,18 +682,7 @@ export async function sendMessage(
   return localMessage ? sendApiMessage(params, localMessage, onProgress) : undefined;
 }
 
-export async function sendEphemeralMessage({
-  chat,
-  receiver,
-  text,
-  entities,
-  richMessage,
-  replyInfo,
-  attachment,
-  sticker,
-  gif,
-  topMsgId,
-}: {
+type EphemeralMessageParams = {
   chat: ApiChat;
   receiver: ApiUser;
   text?: string;
@@ -707,8 +693,20 @@ export async function sendEphemeralMessage({
   sticker?: ApiSticker;
   gif?: ApiVideo;
   topMsgId?: number;
-}, onProgress?: ApiOnProgress) {
-  const randomId = generateRandomBigInt();
+};
+
+export function sendEphemeralMessageLocal({
+  chat,
+  receiver,
+  text,
+  entities,
+  richMessage,
+  replyInfo,
+  attachment,
+  sticker,
+  gif,
+  topMsgId,
+}: EphemeralMessageParams) {
   const { message: baseLocalMessage } = buildLocalMessage({
     chat,
     text,
@@ -723,7 +721,7 @@ export async function sendEphemeralMessage({
   const localMessage: ApiMessage = {
     ...baseLocalMessage,
     ephemeralBotId: receiver.id,
-    ephemeralRandomId: randomId.toString(),
+    ephemeralRandomId: generateRandomBigInt().toString(),
     ephemeralTopMsgId: topMsgId,
     isEphemeral: true,
     isForwardingAllowed: false,
@@ -732,6 +730,19 @@ export async function sendEphemeralMessage({
     '@type': 'newEphemeralMessage',
     message: localMessage,
   });
+
+  return localMessage;
+}
+
+export async function sendEphemeralMessage(
+  params: EphemeralMessageParams & { localMessage?: ApiMessage },
+  onProgress?: ApiOnProgress,
+) {
+  const {
+    chat, receiver, text, entities, richMessage, replyInfo, attachment, sticker, gif, topMsgId,
+  } = params;
+  const localMessage = params.localMessage ?? sendEphemeralMessageLocal(params);
+  const randomId = BigInt(localMessage.ephemeralRandomId!);
   if (attachment) onProgress!(0, getMessageKey(localMessage));
 
   const requestReplyInfo: ApiInputReplyInfo | undefined = replyInfo || (topMsgId ? {
@@ -747,7 +758,7 @@ export async function sendEphemeralMessage({
     } else if (gif) {
       media = buildInputMediaDocument(gif, gif.isSpoiler || undefined);
     } else if (attachment) {
-      media = await uploadMedia(localMessage, attachment, onProgress!);
+      media = await uploadMedia(chat, localMessage, attachment, onProgress!);
     }
     if (onProgress?.isCanceled) return undefined;
 
@@ -933,7 +944,7 @@ function sendGroupedMedia(
     } else {
       let media;
       try {
-        media = await uploadMedia(localMessage, attachment, onProgress!);
+        media = await uploadMedia(chat, localMessage, attachment, onProgress!);
       } catch (err) {
         if (DEBUG) {
           // eslint-disable-next-line no-console
@@ -983,7 +994,7 @@ function sendGroupedMedia(
     delete groupedUploads[groupedId];
     const count = Object.values(singleMediaByIndex).length;
 
-    const update = await invokeRequest(new GramJs.messages.SendMultiMedia({
+    const request = new GramJs.messages.SendMultiMedia({
       clearDraft: true,
       peer: buildInputPeer(chat.id, chat.accessHash),
       multiMedia: Object.values(singleMediaByIndex), // Object keys are usually ordered
@@ -994,14 +1005,26 @@ function sendGroupedMedia(
       ...(sendAs && { sendAs: buildInputPeer(sendAs.id, sendAs.accessHash) }),
       ...(messagePriceInStars && { allowPaidStars: BigInt(messagePriceInStars * count) }),
       ...(suggestedPostInfo && { suggestedPost: buildInputSuggestedPost(suggestedPostInfo) }),
-    }), {
-      shouldIgnoreUpdates: true,
     });
 
-    if (!update) return;
+    try {
+      const update = await invokeRequest(request, {
+        shouldThrow: true,
+        shouldIgnoreUpdates: true,
+      });
 
-    Object.values(cancelSendingStatusTimeouts).forEach((cancel) => cancel());
-    handleMultipleLocalMessagesUpdate(localMessages, update);
+      Object.values(cancelSendingStatusTimeouts).forEach((cancel) => cancel());
+      if (update) handleMultipleLocalMessagesUpdate(localMessages, update);
+    } catch (error: any) {
+      Object.values(cancelSendingStatusTimeouts).forEach((cancel) => cancel());
+      dispatchErrorUpdate(error, request);
+
+      if (error.errorMessage === 'PRIVACY_PREMIUM_REQUIRED') {
+        sendApiUpdate({ '@type': 'updateRequestUserUpdate', id: chat.id });
+      }
+
+      Object.values(localMessages).forEach((message) => markMessageAsFailed(message, error));
+    }
   })();
 
   return mediaQueue;
@@ -1035,11 +1058,12 @@ async function fetchInputMedia(
     && messageMedia.document
     && messageMedia.document instanceof GramJs.Document)
   ) {
-    const { document: { id, accessHash, fileReference } } = messageMedia;
+    const { document: { id, accessHash, fileReference }, videoCover } = messageMedia;
 
     return new GramJs.InputMediaDocument({
       id: new GramJs.InputDocument({ id, accessHash, fileReference }),
       spoiler: isSpoiler,
+      videoCover: videoCover instanceof GramJs.Photo ? buildInputPhotoFromPhoto(videoCover) : undefined,
     });
   }
 
@@ -1054,6 +1078,7 @@ export async function editMessage({
   richMessage,
   attachment,
   noWebPage,
+  isAppliedLocally,
 }: {
   chat: ApiChat;
   message: ApiMessage;
@@ -1062,17 +1087,36 @@ export async function editMessage({
   richMessage?: ApiInputRichMessage;
   attachment?: ApiAttachment;
   noWebPage?: boolean;
+  // The caller already showed this content, so a failed build reverts it and NOT_MODIFIED is expected
+  isAppliedLocally?: boolean;
 }, onProgress?: ApiOnProgress) {
   const isScheduled = message.date * 1000 > getServerTime() * 1000;
+  const { video } = message.content;
+  const isCoverOnlyEdit = Boolean(
+    attachment?.isFromMessageMedia && attachment.editState && !attachment.videoProcessing
+    && !attachment.shouldSendAsFile && video,
+  );
 
-  const media = attachment && buildUploadingMedia(attachment);
+  const media = attachment && !isCoverOnlyEdit ? buildUploadingMedia(attachment) : undefined;
   const inputRichMessage = richMessage && buildInputRichMessage(richMessage);
   if (richMessage && (!inputRichMessage || media)) {
+    if (isAppliedLocally) {
+      sendApiUpdate({
+        '@type': isScheduled ? 'updateScheduledMessage' : 'updateMessage',
+        id: message.id,
+        chatId: chat.id,
+        message,
+        isFull: true,
+      });
+    }
     return;
   }
 
   const isInvertedMedia = text && !attachment?.shouldSendAsFile ? message.isInvertedMedia : undefined;
-  const baseContent = richMessage ? omit(message.content, ['webPage']) : message.content;
+  const messageContent = isCoverOnlyEdit
+    ? { ...message.content, video: { ...video!, isSpoiler: attachment!.shouldSendAsSpoiler } }
+    : message.content;
+  const baseContent = richMessage ? omit(messageContent, ['webPage']) : messageContent;
 
   const newContent = {
     ...(media || baseContent),
@@ -1100,7 +1144,9 @@ export async function editMessage({
   try {
     let mediaUpdate: GramJs.TypeInputMedia | undefined;
     if (attachment) {
-      mediaUpdate = await uploadMedia(message, attachment, onProgress!);
+      mediaUpdate = isCoverOnlyEdit
+        ? await buildVideoCoverEdit(chat, video!, attachment)
+        : await uploadMedia(chat, message, attachment, onProgress!);
     }
 
     const mtpEntities = entities && entities.map(buildMtpMessageEntity);
@@ -1118,6 +1164,8 @@ export async function editMessage({
       ...(isInvertedMedia && { invertMedia: isInvertedMedia }),
     }), { shouldThrow: true });
   } catch (err) {
+    if (isAppliedLocally && err instanceof RPCError && err.errorMessage === 'MESSAGE_NOT_MODIFIED') return;
+
     if (DEBUG) {
       // eslint-disable-next-line no-console
       console.warn(err);
@@ -1295,7 +1343,7 @@ export async function uploadRichMedia({
   chat: ApiChat;
   attachment: ApiAttachment;
 }, onProgress: ApiOnProgress) {
-  const uploadedMedia = await uploadAttachment({
+  const uploadedMedia = await uploadAttachment(chat, {
     ...attachment,
     shouldSendAsSpoiler: undefined,
   }, onProgress);
@@ -1318,7 +1366,9 @@ export async function uploadRichMedia({
   return content?.photo || content?.video || content?.audio || content?.document;
 }
 
-async function uploadMedia(message: ApiMessage, attachment: ApiAttachment, onProgress: ApiOnProgress) {
+async function uploadMedia(
+  chat: ApiChat, message: ApiMessage, attachment: ApiAttachment, onProgress: ApiOnProgress,
+) {
   const patchedOnProgress: ApiOnProgress = (progress) => {
     if (onProgress.isCanceled) {
       patchedOnProgress.isCanceled = true;
@@ -1326,83 +1376,22 @@ async function uploadMedia(message: ApiMessage, attachment: ApiAttachment, onPro
       onProgress(progress, getMessageKey(message));
     }
   };
+  patchedOnProgress.abortController = onProgress.abortController;
 
-  return uploadAttachment(attachment, patchedOnProgress);
+  const media = await uploadAttachment(chat, attachment, patchedOnProgress);
+  // A concurrent upload, such as a video cover, can outlast the cancellation of the main one
+  if (onProgress.isCanceled) throw new Error('USER_CANCELED');
+
+  return media;
 }
 
-async function uploadAttachment(attachment: ApiAttachment, onProgress: ApiOnProgress) {
-  const {
-    filename, blobUrl, mimeType, quick, voice, audio, previewBlobUrl, shouldSendAsFile, shouldSendAsSpoiler, ttlSeconds,
-    isRoundVideo,
-  } = attachment;
-
-  const fetchAndUpload = async (url: string, progressCallback?: (progress: number) => void) => {
-    const file = await fetchFile(url, filename);
-    return uploadFile(file, progressCallback);
-  };
-
-  const isVideo = SUPPORTED_VIDEO_CONTENT_TYPES.has(mimeType);
-  const shouldUploadThumb = audio || isVideo || shouldSendAsFile;
-
-  const [inputFile, thumb] = await Promise.all(compact([
-    fetchAndUpload(blobUrl, onProgress),
-    shouldUploadThumb && previewBlobUrl && fetchAndUpload(previewBlobUrl),
-  ]));
-
-  const attributes: GramJs.TypeDocumentAttribute[] = [new GramJs.DocumentAttributeFilename({ fileName: filename })];
-  if (!shouldSendAsFile) {
-    if (quick) {
-      if (SUPPORTED_PHOTO_CONTENT_TYPES.has(mimeType) && mimeType !== GIF_MIME_TYPE) {
-        return new GramJs.InputMediaUploadedPhoto({
-          file: inputFile,
-          spoiler: shouldSendAsSpoiler,
-        });
-      }
-
-      if (isVideo) {
-        const { width, height, duration } = quick;
-        if (duration !== undefined) {
-          attributes.push(new GramJs.DocumentAttributeVideo({
-            duration,
-            w: width,
-            h: height,
-            supportsStreaming: true,
-            roundMessage: isRoundVideo || undefined,
-          }));
-        }
-      }
-    }
-
-    if (audio) {
-      const { duration, title, performer } = audio;
-      attributes.push(new GramJs.DocumentAttributeAudio({
-        duration,
-        title,
-        performer,
-      }));
-    }
-
-    if (voice) {
-      const { duration, waveform } = voice;
-      const inputWaveform = waveform.length === INPUT_WAVEFORM_LENGTH
-        ? waveform
-        : interpolateArray(waveform, INPUT_WAVEFORM_LENGTH).data;
-      attributes.push(new GramJs.DocumentAttributeAudio({
-        voice: true,
-        duration,
-        waveform: Uint8Array.from(inputWaveform),
-      }));
-    }
-  }
-
-  return new GramJs.InputMediaUploadedDocument({
-    file: inputFile,
-    mimeType,
-    attributes,
-    thumb,
-    forceFile: shouldSendAsFile,
+async function buildVideoCoverEdit(chat: ApiChat, video: ApiVideo, attachment: ApiAttachment) {
+  const { videoCover, shouldSendAsSpoiler } = attachment;
+  return new GramJs.InputMediaDocument({
+    id: buildInputDocument(video)!,
+    videoCover: videoCover ? await uploadVideoCover(chat, videoCover.blobUrl) : undefined,
+    videoTimestamp: video.timestamp,
     spoiler: shouldSendAsSpoiler,
-    ttlSeconds,
   });
 }
 
@@ -2454,7 +2443,7 @@ export async function forwardApiMessages(params: ForwardMessagesParams) {
         '@type': localMessage.isScheduled ? 'updateScheduledMessageSendFailed' : 'updateMessageSendFailed',
         chatId: toChat.id,
         localId: localMessage.id,
-        error: error.errorMessage,
+        error: buildApiError(error).message,
       });
     });
   }
@@ -3249,7 +3238,7 @@ export async function composeMessageWithAI({
   isEmojify?: boolean;
   translateToLang?: string;
   tone?: ApiInputAiComposeTone;
-}): Promise<{ result?: ApiComposedMessageWithAI; error?: 'floodPremium' | 'aiError' | 'generic' }> {
+}): Promise<{ result?: ApiComposedMessageWithAI; error?: 'floodPremium' | 'aiError' | 'toneInvalid' | 'generic' }> {
   try {
     const result = await invokeRequest(new GramJs.messages.ComposeMessageWithAI({
       text: buildInputTextWithEntities(text),
@@ -3269,6 +3258,9 @@ export async function composeMessageWithAI({
       }
       if (err.errorMessage === 'AICOMPOSE_ERROR_OCCURED') {
         return { error: 'aiError' };
+      }
+      if (err.errorMessage === 'AICOMPOSE_TONE_INVALID' || err.errorMessage === 'AICOMPOSE_TONE_SLUG_INVALID') {
+        return { error: 'toneInvalid' };
       }
     }
     return { error: 'generic' };
@@ -3438,6 +3430,22 @@ export async function saveAiTone({
     tone: buildInputAiComposeTone(tone),
     unsave: Boolean(unsave),
   }));
+}
+
+export async function setAiChatStyle({
+  peer,
+  style,
+}: {
+  peer: ApiPeer;
+  style?: ApiAiComposeStyle;
+}) {
+  return invokeRequest(new GramJs.aicompose.SetChatStyle({
+    peer: buildInputPeer(peer.id, peer.accessHash),
+    style: style ? buildInputAiComposeStyle(style) : undefined,
+  }), {
+    shouldReturnTrue: true,
+    shouldIgnoreErrors: true,
+  });
 }
 
 export function reportMusicListen({ audio, listenedDuration, isPageUnload }: {

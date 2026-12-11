@@ -3,6 +3,7 @@ import type { TabThread, Thread, ThreadId, ThreadLocalState, ThreadReadState } f
 import type { GlobalState, TabArgs } from '../types';
 import { MAIN_THREAD_ID } from '../../api/types';
 
+import { areDeepEqual } from '../../util/areDeepEqual';
 import { getCurrentTabId } from '../../util/establishMultitabRole';
 import { omit, pick } from '../../util/iteratees';
 import { selectChatMessage, selectTabState } from '../selectors';
@@ -152,6 +153,7 @@ export function updateThreadInfoInStore<T extends GlobalState>(
   global: T, chatId: string, threadId: ThreadId, update: ApiThreadInfo,
 ): T {
   const thread = selectThread(global, chatId, threadId);
+  if (thread?.threadInfo && areDeepEqual(thread.threadInfo, update)) return global;
 
   const newThread: Thread = {
     localState: thread?.localState || {},
@@ -198,6 +200,8 @@ export function addUnreadMessageToCounter<T extends GlobalState>(
 ): T {
   const threadId = selectThreadIdFromMessage(global, message);
   const currentReadState = selectThreadReadState(global, chatId, threadId);
+  if (message.id <= (currentReadState?.lastCountedMessageId || 0)) return global;
+
   const newUnreadCount = (currentReadState?.unreadCount || 0) + 1;
   return replaceThreadReadStateParam(global, chatId, threadId, 'unreadCount', newUnreadCount);
 }

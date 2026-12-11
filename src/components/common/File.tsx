@@ -123,6 +123,7 @@ const File = ({
       id={id}
       ref={elementRef}
       className={fullClassName}
+      data-testid="file"
       dir={lang.isRtl ? 'rtl' : undefined}
       onMouseDown={handleBeforeContextMenu}
       onContextMenu={contextActions ? handleContextMenu : undefined}
@@ -132,7 +133,7 @@ const File = ({
           {isSelected && <Icon name="check" className="message-select-control-icon" />}
         </div>
       )}
-      <div className="file-icon-container" onClick={isUploading ? undefined : onClick}>
+      <div className="file-icon-container" data-testid="file-action" onClick={isUploading ? undefined : onClick}>
         {shouldRenderPreview ? (
           <CompactMediaPreview
             className="file-preview media-inner"
@@ -151,6 +152,7 @@ const File = ({
         {shouldSpinnerRender && (
           <div className={buildClassName('file-progress', color, spinnerClassNames)}>
             <ProgressSpinner
+              withColor
               progress={transferProgress}
               size={previewSize === 'small' ? 's' : 'm'}
               onClick={isUploading ? onClick : undefined}
@@ -160,7 +162,7 @@ const File = ({
         {onClick && (
           <Icon
             name={actionIcon || 'download'}
-            className={buildClassName('action-icon', shouldSpinnerRender && 'hidden')}
+            className={buildClassName('action-icon', color, shouldSpinnerRender && 'hidden')}
           />
         )}
       </div>

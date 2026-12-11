@@ -44,6 +44,10 @@ type OwnProps = {
   isRound?: boolean;
   isProtected?: boolean;
   isSpoiler?: boolean;
+  // Shows a picture only, without loading or playing a video
+  isStatic?: boolean;
+  // Action photos have their own sizes
+  isAction?: boolean;
   actionIcon?: IconName;
   observeIntersectionForLoading?: ObserveFn;
   observeIntersectionForPlaying?: ObserveFn;
@@ -54,7 +58,7 @@ export function canRenderCompactMediaPreview(
   media?: MediaContent,
   attachment?: ApiAttachment,
 ) {
-  const photo = media?.photo;
+  const photo = media?.photo || media?.video?.cover;
   const document = media?.document;
   const previewUrl = getPreviewUrl(photo, document, media?.video, attachment);
   const video = media?.video || attachment?.gif;
@@ -82,6 +86,8 @@ const CompactMediaPreview = ({
   isRound,
   isProtected,
   isSpoiler,
+  isStatic,
+  isAction,
   actionIcon,
   observeIntersectionForLoading,
   observeIntersectionForPlaying,
@@ -91,11 +97,12 @@ const CompactMediaPreview = ({
   const { isMobile } = useAppLayout();
 
   const previewSize = size || (isPictogram ? PICTOGRAM_SIZE : undefined);
-  const photo = media?.photo;
+  // A custom video cover is a static picture, so it replaces the video thumbnail here
+  const photo = media?.photo || media?.video?.cover;
   const document = media?.document;
   const video = media?.video || attachment?.gif;
   const previewUrl = getPreviewUrl(photo, document, media?.video, attachment);
-  const shouldRenderPreviewAsVideo = shouldUseVideoPreview(video, previewUrl);
+  const shouldRenderPreviewAsVideo = !isStatic && shouldUseVideoPreview(video, previewUrl);
 
   const isIntersectingForLoading = useIsIntersecting(ref, observeIntersectionForLoading);
   const isIntersectingForPlaying = (
@@ -103,9 +110,9 @@ const CompactMediaPreview = ({
     && isIntersectingForLoading
   );
 
-  const previewHash = getPreviewHash(photo, document, video, shouldRenderPreviewAsVideo);
+  const previewHash = getPreviewHash(photo, document, video, shouldRenderPreviewAsVideo, isAction);
 
-  const previewVideoUrl = !previewUrl
+  const previewVideoUrl = !previewUrl && !isStatic
     ? video?.blobUrl || (shouldRenderPreviewAsVideo ? attachment?.blobUrl : undefined)
     : undefined;
   const thumbDataUri = getThumbDataUri(photo, document, media?.video, attachment);
@@ -117,7 +124,12 @@ const CompactMediaPreview = ({
 
   const resolvedPreviewUrl = previewUrl || (!shouldRenderPreviewAsVideo ? fetchedPreviewUrl : undefined);
   const resolvedPreviewVideoUrl = previewVideoUrl || (shouldRenderPreviewAsVideo ? fetchedPreviewUrl : undefined);
-  const shouldShowSpoiler = isSpoiler ?? photo?.isSpoiler ?? media?.video?.isSpoiler ?? attachment?.shouldSendAsSpoiler;
+  // A sent video's local file only stands in for its missing picture, so it stays on the first frame,
+  // which a poster would cover until playback
+  const canPlayPreviewVideo = shouldRenderPreviewAsVideo && isIntersectingForPlaying;
+  const previewVideoPoster = shouldRenderPreviewAsVideo ? thumbDataUri : undefined;
+  const shouldShowSpoiler = isSpoiler ?? media?.photo?.isSpoiler ?? media?.video?.isSpoiler
+    ?? attachment?.shouldSendAsSpoiler;
 
   const hasResolvedMedia = Boolean(resolvedPreviewUrl || resolvedPreviewVideoUrl);
   const shouldShowCanvasThumb = Boolean(thumbDataUri && (shouldShowSpoiler || !hasResolvedMedia));
@@ -179,8 +191,8 @@ const CompactMediaPreview = ({
           ref={videoRef}
           className={buildClassName('full-media', styles.media)}
           src={resolvedPreviewVideoUrl}
-          canPlay={isIntersectingForPlaying}
-          poster={thumbDataUri}
+          canPlay={canPlayPreviewVideo}
+          poster={previewVideoPoster}
           loop
           playsInline
           muted
@@ -234,9 +246,10 @@ function getPreviewHash(
   document?: ApiDocument,
   video?: ApiVideo,
   shouldRenderPreviewAsVideo?: boolean,
+  isAction?: boolean,
 ) {
   if (photo) {
-    return getPhotoMediaHash(photo, 'pictogram');
+    return getPhotoMediaHash(photo, 'pictogram', isAction);
   }
 
   if (document) {

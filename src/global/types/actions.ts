@@ -1,8 +1,10 @@
 import type {
+  ApiAiComposeStyle,
   ApiAiComposeTone,
   ApiAttachBot,
   ApiAttachment,
   ApiAudio,
+  ApiAvatarUpload,
   ApiBirthday,
   ApiChat,
   ApiChatAdminRights,
@@ -20,12 +22,14 @@ import type {
   ApiGeoPoint,
   ApiGlobalMessageSearchType,
   ApiInputAiComposeTone,
+  ApiInputDraftReplyInfo,
   ApiInputEphemeralReplyInfo,
   ApiInputInvoice,
   ApiInputInvoiceStarGift,
   ApiInputMessageReplyInfo,
   ApiInputRichMessage,
   ApiInputSavedStarGift,
+  ApiInputStoryReplyInfo,
   ApiInputSuggestedPostInfo,
   ApiKeyboardButton,
   ApiLanguage,
@@ -37,6 +41,8 @@ import type {
   ApiNewMediaTodo,
   ApiNotification,
   ApiNotifyPeerType,
+  ApiPageListItem,
+  ApiPageListOrderedItem,
   ApiPaymentStatus,
   ApiPeer,
   ApiPhoto,
@@ -50,9 +56,12 @@ import type {
   ApiReactionWithPaid,
   ApiReportReason,
   ApiRequestPeerType,
+  ApiRichText,
   ApiSavedStarGift,
   ApiSendMessageAction,
   ApiSessionData,
+  ApiShareThemeEmojiBackdrop,
+  ApiShareThemeGift,
   ApiStarGift,
   ApiStarGiftAttributeOriginalDetails,
   ApiStarGiftRegular,
@@ -65,6 +74,7 @@ import type {
   ApiStickerSetInfo,
   ApiThemeParameters,
   ApiTodoItem,
+  ApiTonAmount,
   ApiTonConnectConnectRequest,
   ApiTopPeerCategory,
   ApiTypeCurrencyAmount,
@@ -72,6 +82,9 @@ import type {
   ApiUpdate,
   ApiUser,
   ApiVideo,
+  ApiWalletCardSticker,
+  ApiWalletGiftDeposit,
+  ApiWidgetWalletCall,
   BotsPrivacyType,
   KeyboardButtonSuggestedMessage,
   LinkContext,
@@ -113,14 +126,22 @@ import type {
   ProfileTabType,
   RepeatMode,
   ResaleGiftsFilterOptions,
+  RoundVideoMode,
   ScrollTargetPosition,
   SendMessageParams,
+  SettingsConfirmation,
   SettingsHighlight,
   SettingsScreens,
   SharedMediaType,
   Size,
   StarGiftInfo,
   StarsTransactionType,
+  StoryPublisherDraft,
+  StoryPublisherEdit,
+  StoryPublisherRepost,
+  StoryPublisherSource,
+  StoryPublisherStep,
+  StoryPublishSettings,
   StoryViewerOrigin,
   ThemeKey,
   ThreadId,
@@ -128,12 +149,16 @@ import type {
   WebPageMediaSize,
 } from '../../types';
 import type { BrowserModalStateType, BrowserTab } from '../../types/browser';
+import type { MediaEditorSettings, MediaEditorStoryResult, StoryWidget } from '../../types/mediaEditor';
 import type { ClipboardTextFormat, MessageCopyRequest } from '../../types/messageCopy';
-import type { WebApp, WebAppOutboundEvent } from '../../types/webapp';
+import type { WebApp, WebAppMediaKind, WebAppOutboundEvent } from '../../types/webapp';
+import type { KeyboardShortcutId } from '../../util/keyboardShortcuts/registry';
 import type { RegularLangFnParameters } from '../../util/localization';
 import type { DownloadableMedia } from '../helpers';
 import type { SharedState } from './sharedState';
-import type { AiEditorContent, ReactionDeletionContext, TabState } from './tabState';
+import type {
+  AiEditorContent, GiftWalletOperation, ReactionDeletionContext, TabState,
+} from './tabState';
 
 export type WithTabId = { tabId?: number };
 
@@ -147,6 +172,9 @@ export interface ActionPayloads {
   initApi: undefined;
   initMain: undefined;
   sync: undefined;
+  syncChat: {
+    chatId: string;
+  };
   saveSession: {
     sessionData?: ApiSessionData;
   };
@@ -163,13 +191,10 @@ export interface ActionPayloads {
   setAuthRememberMe: { value: boolean };
   clearAuthErrorKey: undefined;
   uploadProfilePhoto: {
-    file: File;
+    photo: ApiAvatarUpload;
     isFallback?: boolean;
-    videoTs?: number;
-    isVideo?: boolean;
     bot?: ApiUser;
-    tabId?: number;
-  };
+  } & WithTabId;
   goToAuthQrCode: undefined;
   loginWithPasskey: undefined;
 
@@ -221,6 +246,13 @@ export interface ActionPayloads {
   // settings
   setSettingOption: Partial<AccountSettings> | undefined;
   setSharedSettingOption: Partial<SharedState['settings']> | undefined;
+  setKeyboardShortcut: {
+    id: KeyboardShortcutId;
+    combo: string | false;
+  };
+  resetKeyboardShortcuts: {
+    id: KeyboardShortcutId;
+  } | undefined;
   updatePerformanceSettings: Partial<PerformanceType>;
   loadPasswordInfo: undefined;
   clearTwoFaError: undefined;
@@ -275,6 +307,7 @@ export interface ActionPayloads {
   };
 
   updateWebNotificationSettings: {
+    shouldShowPushPreviewsWhenLocked?: boolean;
     hasWebNotifications?: boolean;
     hasPushNotifications?: boolean;
     notificationSoundVolume?: number;
@@ -292,6 +325,10 @@ export interface ActionPayloads {
   };
   openPasskeyModal: WithTabId | undefined;
   closePasskeyModal: WithTabId | undefined;
+  openSettingsConfirmation: {
+    confirmation: SettingsConfirmation;
+  } & WithTabId;
+  closeSettingsConfirmation: WithTabId | undefined;
 
   loadPrivacySettings: {
     skipIfCached?: boolean;
@@ -311,6 +348,7 @@ export interface ActionPayloads {
   };
   loadNotificationExceptions: undefined;
   setThemeSettings: { theme: ThemeKey } & Partial<IThemeSettings>;
+  syncGlobalWallpaperCache: { background: string };
   animateMessageSending: { chatId: string; threadId: ThreadId; tabId: number };
   updateIsOnline: { isOnline: boolean };
 
@@ -324,22 +362,29 @@ export interface ActionPayloads {
 
   // misc
   loadWebPagePreview: {
+    chatId: string;
+    threadId: ThreadId;
     text: ApiFormattedText;
-  } & WithTabId;
+  };
   loadWebPage: {
     url: string;
     hash?: number;
   };
-  clearWebPagePreview: WithTabId | undefined;
+  clearWebPagePreview: {
+    chatId: string;
+    threadId: ThreadId;
+  };
   loadWallpapers: undefined;
   uploadWallpaper: File;
-  setDeviceToken: { token: string };
-  deleteDeviceToken: undefined;
+  loadChatThemes: undefined;
+  applyChatTheme: { emoticon?: string } & WithTabId;
   createServiceNotification: {
     message: ApiMessage;
   };
   saveCloseFriends: {
     userIds: string[];
+    onSuccess?: NoneToVoidFunction;
+    onError?: NoneToVoidFunction;
   };
   markBotVerificationInfoShown: {
     peerId: string;
@@ -416,6 +461,8 @@ export interface ActionPayloads {
   preloadTopChatMessages: undefined;
   loadAllChats: {
     listType: ChatListType;
+    shouldReload?: boolean;
+    shouldKeepList?: boolean;
     whenFirstBatchDone?: () => Promise<void>;
   };
   loadPinnedDialogs: {
@@ -437,6 +484,9 @@ export interface ActionPayloads {
   };
   setActiveChatFolder: {
     activeChatFolder: number;
+  } & WithTabId;
+  toggleChatFolderUnreadOnly: {
+    folderId: number;
   } & WithTabId;
   openNextChat: {
     orderedIds: string[];
@@ -485,6 +535,11 @@ export interface ActionPayloads {
     startAttach?: string | boolean;
     attach?: string;
     text?: string;
+    noPaidMessagesToken?: string;
+  } & WithTabId;
+  openChatByContactToken: {
+    token: string;
+    noPaidMessagesToken?: string;
   } & WithTabId;
   toggleSavedDialogPinned: {
     id: string;
@@ -548,7 +603,12 @@ export interface ActionPayloads {
     chatId?: string;
     messageIds?: number[];
   } | undefined;
-  sendMessage: Partial<SendMessageParams> & WithTabId;
+  sendMessage: Partial<SendMessageParams> & {
+    confirmedStars?: number;
+    storyReplyInfo?: ApiInputStoryReplyInfo;
+    shouldSendForwards?: true;
+    noCurrentStoryReply?: true;
+  } & WithTabId;
   sendMessages: {
     sendParams: SendMessageParams[];
   };
@@ -579,6 +639,31 @@ export interface ActionPayloads {
     chatId: string;
     messageId: number;
   };
+  setMessageWidgetStorage: {
+    accountId: string;
+    chatId: string;
+    messageId: number;
+    area: 'local' | 'session';
+    values: Record<string, string>;
+  };
+  clearMessageWidgetStorage: undefined;
+  markMessageWidgetSeen: {
+    accountId: string;
+    chatId: string;
+    messageId: number;
+  };
+  setMessageWidgetHeight: {
+    accountId: string;
+    chatId: string;
+    messageId: number;
+    height: number;
+    resizeAnchor: 'top' | 'bottom';
+  };
+  setMessagesWidgetPublicData: {
+    messages: { chatId: string; messageId: number }[];
+    publicData: string;
+    publicDataHash: string;
+  };
   resetLocalPaidMessages: WithTabId | undefined;
   deleteParticipantHistory: {
     peerId: string;
@@ -595,6 +680,10 @@ export interface ActionPayloads {
     chatId: string;
     messageId: number;
     replyOriginForId?: number;
+  };
+  loadMessageAlbum: {
+    chatId: string;
+    messageId: number;
   };
   loadRichMessage: {
     chatId: string;
@@ -766,6 +855,8 @@ export interface ActionPayloads {
     messageId?: number;
     commentId?: number;
     startParam?: string;
+    // Sends the start parameter at once; only for links the client itself opens
+    shouldStartBot?: boolean;
     startGroup?: string;
     ref?: string;
     startAttach?: string;
@@ -780,6 +871,7 @@ export interface ActionPayloads {
     onChatChanged?: CallbackAction;
     linkContext?: LinkContext;
     isDirect?: boolean;
+    noPaidMessagesToken?: string;
   } & WithTabId;
   processBoostParameters: {
     usernameOrId: string;
@@ -789,6 +881,15 @@ export interface ActionPayloads {
     chatId: string;
     threadId: ThreadId;
     scrollOffset: number;
+  } & WithTabId;
+  trimViewportToLatest: {
+    chatId: string;
+    threadId: ThreadId;
+  } & WithTabId;
+  setHiddenBotKeyboardId: {
+    chatId: string;
+    threadId: ThreadId;
+    messageId?: number;
   } & WithTabId;
   unpinAllMessages: {
     chatId: string;
@@ -838,7 +939,7 @@ export interface ActionPayloads {
   createChannel: {
     title: string;
     about?: string;
-    photo?: File;
+    photo?: ApiAvatarUpload;
     memberIds?: string[];
     discussionChannelId?: string;
   } & (
@@ -847,14 +948,13 @@ export interface ActionPayloads {
   createGroupChat: {
     title: string;
     memberIds: string[];
-    photo?: File;
+    photo?: ApiAvatarUpload;
   } & WithTabId;
   resetChatCreation: WithTabId | undefined;
 
   // payment
   closePaymentModal: WithTabId | undefined;
   closeStarsPaymentModal: WithTabId | undefined;
-  resetPaymentStatus: WithTabId | undefined;
   addPaymentError: {
     error: TabState['payment']['error'];
   } & WithTabId;
@@ -870,12 +970,14 @@ export interface ActionPayloads {
     saveCredentials?: any;
     savedCredentialId?: string;
     tipAmount?: number;
+    formId: string;
   } & WithTabId;
   sendStarPaymentForm: {
     directInfo?: {
       formId: string;
       inputInvoice: ApiInputInvoice;
     };
+    formId?: string;
   } & WithTabId;
   getReceipt: {
     chatId: string;
@@ -1102,7 +1204,7 @@ export interface ActionPayloads {
     offsetUserId?: string;
     limit?: number;
   };
-  loadTopChats: undefined;
+  loadTopChats: { messageToNotify?: ApiMessage } | undefined;
   showDialog: {
     data: TabState['dialogs'][number];
   } & WithTabId;
@@ -1120,13 +1222,18 @@ export interface ActionPayloads {
     noForumTopicPanel?: boolean;
     quote?: string;
     quoteOffset?: number;
+    todoItemId?: number;
+    pollOption?: string;
     scrollTargetPosition?: ScrollTargetPosition;
     timestamp?: number;
   } & WithTabId;
   scrollMessageListToBottom: WithTabId | undefined;
 
   updateDraftReplyInfo: (Partial<ApiInputMessageReplyInfo> | ApiInputEphemeralReplyInfo) & WithTabId;
-  resetDraftReplyInfo: WithTabId | undefined;
+  resetDraftReplyInfo: {
+    chatId: string;
+    threadId: ThreadId;
+  };
   updateDraftSuggestedPostInfo: Partial<ApiInputSuggestedPostInfo> & WithTabId;
   resetDraftSuggestedPostInfo: WithTabId | undefined;
   initDraftFromSuggestedMessage: {
@@ -1254,12 +1361,16 @@ export interface ActionPayloads {
     chatId: string;
     tab: ApiProfileTab;
   };
+  setPeerShareTheme: {
+    peerId: string;
+    theme?: ApiShareThemeEmojiBackdrop | ApiShareThemeGift & { inputGift: ApiInputSavedStarGift };
+  };
 
   updateChat: {
     chatId: string;
     title: string;
     about: string;
-    photo?: File;
+    photo?: ApiAvatarUpload;
   } & WithTabId;
   updateChatDetectedLanguage: {
     chatId: string;
@@ -1298,6 +1409,8 @@ export interface ActionPayloads {
     shouldReplaceLast?: boolean;
     noForumTopicPanel?: boolean;
     focusMessageId?: number;
+    todoItemId?: number;
+    pollOption?: string;
   } & ({
     isComments: true;
     chatId?: string;
@@ -1492,6 +1605,18 @@ export interface ActionPayloads {
   disconnectWalletTonConnect: { sessionId: string; passcode?: string; password?: string } & WithTabId;
   disconnectAllWalletTonConnect: { passcode?: string; password?: string } & WithTabId;
   clearWalletTonConnectError: WithTabId | undefined;
+  openWidgetWalletCall: {
+    callId: string;
+    botId: string;
+    chatId: string;
+    messageId: number;
+    call: ApiWidgetWalletCall;
+  } & WithTabId;
+  respondWidgetWalletCall: {
+    passcode?: string;
+    password?: string;
+  } & WithTabId;
+  declineWidgetWalletCall: WithTabId | undefined;
   clearWalletTonConnect: WithTabId | undefined;
 
   openWalletModal: {
@@ -1506,6 +1631,8 @@ export interface ActionPayloads {
     initialTransactionId?: string;
     shouldShowIntro?: boolean;
     shouldReleaseKey?: boolean;
+    shouldOpenCollectibles?: boolean;
+    shouldOpenReceive?: boolean;
   } & WithTabId | undefined;
   openWalletTransaction: {
     transactionId: string;
@@ -1516,6 +1643,7 @@ export interface ActionPayloads {
   } & WithTabId;
   closeWalletCardModal: WithTabId | undefined;
   dismissWalletIntro: WithTabId | undefined;
+  clearWalletReceiveRequest: WithTabId | undefined;
   loadWalletMnemonic: {
     password?: string;
     passcode?: string;
@@ -1535,6 +1663,11 @@ export interface ActionPayloads {
     shouldRotateKey?: boolean;
     password?: string;
   } & WithTabId;
+  // Sends the key rotation that `disableWalletBackup` prepared, with the phrase that the user saw
+  confirmWalletKeyRotation: {
+    password?: string;
+  } & WithTabId;
+  clearWalletKeyRotation: WithTabId | undefined;
   loadWalletKeyRotationFee: undefined;
   clearWalletBackup: WithTabId | undefined;
   dropWalletVaultSecrets: WithTabId | undefined;
@@ -1545,6 +1678,8 @@ export interface ActionPayloads {
     savedAddress?: string;
     shouldSaveCurrent?: boolean;
     password?: string;
+    // Required for `savedAddress`, because its phrase is read from the device
+    passcode?: string;
   } & WithTabId;
   clearWalletReplace: WithTabId | undefined;
   keepWalletPhrase: {
@@ -1554,7 +1689,9 @@ export interface ActionPayloads {
   loadWalletKeyRotationPending: undefined;
   removeSavedWallet: {
     address: string;
-  };
+    passcode: string;
+  } & WithTabId;
+  clearWalletSavedRemoval: WithTabId | undefined;
   loadWalletState: undefined;
   loadExistingWaltBalance: undefined;
   openWalletTransferLink: {
@@ -1575,6 +1712,11 @@ export interface ActionPayloads {
   loadWalletTransactions: {
     shouldRefresh?: boolean;
   } | undefined;
+  updateWalletCardDraft: {
+    stickers: ApiWalletCardSticker[];
+    backgroundAddress?: string;
+  };
+  saveWalletCardDraft: undefined;
   loadWalletCollectibles: {
     shouldRefresh?: boolean;
   } | undefined;
@@ -1607,6 +1749,9 @@ export interface ActionPayloads {
     // The fees are taken out of `amount` instead of on top of it
     shouldSendAll?: boolean;
     collectibleAddress?: string;
+    giftDeposit?: ApiWalletGiftDeposit;
+    // The user the deposited gift goes to instead of the current user's profile
+    giftRecipientId?: string;
     isGasless?: boolean;
     // The wallet shows the sent transfer flying into its history, which takes the place of the notification
     isAnimated?: boolean;
@@ -1614,6 +1759,17 @@ export interface ActionPayloads {
     passcode?: string;
   } & WithTabId;
   clearWalletTransfer: WithTabId | undefined;
+  loadWalletGiftDeposit: {
+    collectibleAddress: string;
+  } & WithTabId;
+  clearWalletGiftDeposit: WithTabId | undefined;
+  displayWalletGift: {
+    collectibleAddress: string;
+    shouldDisplay?: boolean;
+  } & WithTabId;
+  loadWalletCollectibleGift: {
+    collectibleAddress: string;
+  };
   decryptWalletComment: {
     transactionId: string;
     password?: string;
@@ -1621,29 +1777,7 @@ export interface ActionPayloads {
   } & WithTabId;
   clearWalletCommentDecryption: WithTabId | undefined;
 
-  loadOnrampProviders: WithTabId | undefined;
-  loadWalletBuyContext: {
-    provider: string;
-  } & WithTabId;
-  setWalletBuyCurrency: {
-    baseCurrency: string;
-  } & WithTabId;
-  loadOnrampQuote: {
-    baseCurrency: string;
-    baseAmount?: string;
-    cryptoAmount?: string;
-    paymentMethod?: string;
-  } & WithTabId;
-  loadOnrampLimits: {
-    paymentMethod?: string;
-  } & WithTabId;
-  clearWalletBuy: WithTabId | undefined;
-  openOnrampSession: {
-    provider: string;
-    baseCurrency?: string;
-    baseAmount?: string;
-    paymentMethod?: string;
-  } & WithTabId;
+  openOnrampSession: WithTabId | undefined;
 
   checkChatlistInvite: {
     slug: string;
@@ -1802,6 +1936,13 @@ export interface ActionPayloads {
     messageId: number;
     completedIds: number[];
     incompletedIds: number[];
+  };
+  toggleRichMessageListItem: {
+    chatId: string;
+    messageId: number;
+    isScheduled?: boolean;
+    item: ApiPageListItem | ApiPageListOrderedItem;
+    isChecked: boolean;
   };
   appendTodoList: {
     chatId: string;
@@ -2001,6 +2142,10 @@ export interface ActionPayloads {
   } & WithTabId;
   openPreviousStory: WithTabId | undefined;
   openNextStory: WithTabId | undefined;
+  removeStoryFromViewer: {
+    peerId: string;
+    storyId: number;
+  } & WithTabId;
   setStoryViewerMuted: {
     isMuted: boolean;
   } & WithTabId;
@@ -2082,6 +2227,79 @@ export interface ActionPayloads {
     offsetId?: number;
   };
   resetSelectedStoryAlbum: WithTabId | undefined;
+  checkCanPostStory: {
+    peerId: string;
+    force?: true;
+  } & WithTabId;
+  openStoryPublisher: {
+    peerId: string;
+    source?: StoryPublisherSource;
+    edit?: StoryPublisherEdit;
+    draft?: StoryPublisherDraft;
+    repost?: StoryPublisherRepost;
+    caption?: ApiFormattedText;
+    widget?: StoryWidget;
+    music?: ApiAudio;
+    loadingId?: string;
+  } & WithTabId;
+  openMessageStoryPublisher: {
+    chatId: string;
+    messageId: number;
+  } & WithTabId;
+  shareStoryFromWebApp: {
+    mediaUrl: string;
+    text?: string;
+    widgetLink?: { url: string; name?: string };
+  } & WithTabId;
+  repostStory: {
+    settings: StoryPublishSettings;
+  } & WithTabId;
+  openStoryDrafts: WithTabId | undefined;
+  closeStoryDrafts: WithTabId | undefined;
+  openStoryDraft: {
+    id: string;
+  } & WithTabId;
+  openStoryEditor: {
+    peerId: string;
+    storyId: number;
+  } & WithTabId;
+  editStory: {
+    result: MediaEditorStoryResult;
+  } & WithTabId;
+  setStoryPublisherStep: {
+    step: StoryPublisherStep;
+  } & WithTabId;
+  setStoryPublisherMusic: {
+    music?: ApiAudio;
+  } & WithTabId;
+  setStoryPublisherSource: {
+    source: StoryPublisherSource;
+    loadingId: string;
+  } & WithTabId;
+  closeStoryPublisher: {
+    shouldKeepSource?: true;
+  } & WithTabId | undefined;
+  postStory: {
+    result: MediaEditorStoryResult;
+    settings: StoryPublishSettings;
+  } & WithTabId;
+  retryStoryUpload: {
+    id: string;
+  } & WithTabId;
+  removeStoryUpload: {
+    id: string;
+  } & WithTabId;
+  loadStoriesBlocklist: undefined;
+  loadChatsToPostStories: undefined;
+  createStoryAlbum: {
+    peerId: string;
+    title: string;
+    onSuccess?: (albumId: number) => void;
+    onError?: NoneToVoidFunction;
+  };
+  saveStoriesBlocklist: {
+    userIds: string[];
+  };
 
   openBoostModal: {
     chatId: string;
@@ -2167,6 +2385,9 @@ export interface ActionPayloads {
   setAudioPlaybackSource: {
     source: PlaybackSource;
   } & WithTabId;
+  setRoundVideoMode: {
+    mode?: RoundVideoMode;
+  } & WithTabId;
   playNextTrack: {
     isAuto?: boolean;
   } & WithTabId;
@@ -2204,7 +2425,7 @@ export interface ActionPayloads {
 
   loadCurrentUser: undefined;
   updateProfile: {
-    photo?: File;
+    photo?: ApiAvatarUpload;
     firstName?: string;
     lastName?: string;
     bio?: string;
@@ -2225,11 +2446,6 @@ export interface ActionPayloads {
     isFromSuggestion?: boolean;
   } & WithTabId;
   closeBirthdaySetupModal: WithTabId | undefined;
-  updateBotProfile: {
-    photo?: File;
-    firstName?: string;
-    bio?: string;
-  } & WithTabId;
   setBotInfo: {
     bot?: ApiUser | undefined;
     langCode?: string;
@@ -2340,6 +2556,7 @@ export interface ActionPayloads {
     fromChatId: string;
     messageId?: number;
     quoteText?: ApiFormattedText;
+    quoteRich?: ApiRichText[];
     quoteOffset?: number;
   } & WithTabId;
 
@@ -2385,7 +2602,6 @@ export interface ActionPayloads {
     toChatId: string;
   } & WithTabId;
   forwardAudio: { toChatId: string; toThreadId?: ThreadId; confirmedStars?: number } & WithTabId;
-  clearAudioPendingSend: WithTabId | undefined;
   sendAudioToSavedMessages: { audio: ApiAudio } & WithTabId;
 
   // GIFs
@@ -2473,7 +2689,8 @@ export interface ActionPayloads {
   // Bots
   sendBotCommand: {
     command: string;
-    chatId?: string;
+    chatId: string;
+    threadId: ThreadId;
     botId?: string;
   } & WithTabId;
   loadTopPeers: {
@@ -2503,7 +2720,8 @@ export interface ActionPayloads {
     threadId: ThreadId;
     isSilent?: boolean;
     scheduledAt?: number;
-    paidMessagesStars?: number;
+    confirmedStars?: number;
+    webAppKey?: string;
   } & WithTabId;
   sendInlineBotApiResult: {
     chat: ApiChat;
@@ -2515,7 +2733,8 @@ export interface ActionPayloads {
     isSilent?: boolean;
     scheduledAt?: number;
     allowPaidStars?: number;
-  };
+    webAppKey?: string;
+  } & WithTabId;
   resetInlineBot: {
     username: string;
     force?: boolean;
@@ -2564,6 +2783,7 @@ export interface ActionPayloads {
     url?: string;
     botId: string;
     peerId: string;
+    threadId: ThreadId;
     theme?: ApiThemeParameters;
     isSilent?: boolean;
     buttonText: string;
@@ -2626,10 +2846,6 @@ export interface ActionPayloads {
   loadPreviewMedias: {
     botId: string;
   };
-  setWebAppPaymentSlug: {
-    key: string;
-    slug?: string;
-  } & WithTabId;
 
   cancelBotTrustRequest: WithTabId | undefined;
   markBotTrusted: {
@@ -2788,6 +3004,11 @@ export interface ActionPayloads {
     name: string;
     username: string;
   } & WithTabId;
+  openBotInviteModal: ({ botId: string } | { username: string }) & WithTabId;
+  closeBotInviteModal: WithTabId | undefined;
+  inviteUsersToBot: {
+    userIds: string[];
+  } & WithTabId;
   sendBotRequestedPeer: {
     chatId: string;
     messageId: number;
@@ -2806,6 +3027,7 @@ export interface ActionPayloads {
     threadId?: ThreadId;
     messageListType: MessageListType;
     shouldInsertToRichInput?: boolean;
+    isForStory?: true;
   } & WithTabId;
   closeMusicPicker: WithTabId | undefined;
   loadMusicPickerShared: WithTabId | undefined;
@@ -2833,6 +3055,7 @@ export interface ActionPayloads {
     webPageMediaSize?: WebPageMediaSize;
     shouldSendInHighQuality?: boolean;
   };
+  updateMediaEditorSettings: MediaEditorSettings;
   updateShouldSaveAttachmentsCompression: { shouldSave: boolean } & WithTabId;
   applyDefaultAttachmentsCompression: undefined;
 
@@ -2872,6 +3095,7 @@ export interface ActionPayloads {
   closeMapModal: WithTabId | undefined;
   toggleSafeLinkModal: {
     url?: string;
+    isWidget?: boolean;
   } & WithTabId;
   closeUrlAuthModal: WithTabId | undefined;
   showNotification: Omit<ApiNotification, 'localId'> & { localId?: string } & WithTabId;
@@ -2898,6 +3122,7 @@ export interface ActionPayloads {
     peerId: string;
   } & WithTabId;
   closeQrCodeModal: WithTabId | undefined;
+  loadQrCodeUniqueGifts: WithTabId | undefined;
 
   // Calls
   joinGroupCall: {
@@ -2936,8 +3161,9 @@ export interface ActionPayloads {
   } & WithTabId;
   joinVoiceChatByLink: {
     username: string;
-    inviteHash: string;
+    inviteHash?: string;
   } & WithTabId;
+  closeJoinGroupCallModal: WithTabId | undefined;
   createGroupCallInviteLink: WithTabId | undefined;
 
   loadMoreGroupCallParticipants: undefined;
@@ -2993,6 +3219,7 @@ export interface ActionPayloads {
   } & WithTabId;
   loadPeerColors: undefined;
   loadTimezones: undefined;
+  loadShareThemeBackdrops: undefined;
   loadAiComposeTones: undefined;
   openLeftColumnContent: {
     contentKey?: LeftColumnContent;
@@ -3119,6 +3346,30 @@ export interface ActionPayloads {
   saveAiTone: {
     tone: ApiInputAiComposeTone;
     unsave?: boolean;
+  } & WithTabId;
+  setAiChatStyle: {
+    chatId: string;
+    style?: ApiAiComposeStyle;
+  };
+  toggleAiMessageEditorAlwaysUse: WithTabId | undefined;
+  rewriteMessageOnSend: {
+    chatId: string;
+    threadId: ThreadId;
+    messageListType: MessageListType;
+    route: {
+      replyInfo?: ApiInputDraftReplyInfo;
+      forwardFromChatId?: string;
+      forwardMessageIds?: number[];
+    };
+    text: ApiFormattedText;
+    isSilent?: boolean;
+    scheduledAt?: number;
+    scheduleRepeatPeriod?: number;
+    confirmedStars?: number;
+  } & WithTabId;
+  cancelAiRewriteOnSend: {
+    chatId: string;
+    threadId: ThreadId;
   } & WithTabId;
   loadAiTonePreviewExample: {
     tone: ApiInputAiComposeTone;
@@ -3248,7 +3499,7 @@ export interface ActionPayloads {
     shouldRefresh?: true;
   } | undefined;
   updateResaleGiftsFilter: {
-    filter: ResaleGiftsFilterOptions;
+    filter: Partial<ResaleGiftsFilterOptions>;
   } & WithTabId;
   updateCraftGiftsFilter: {
     filter: ResaleGiftsFilterOptions;
@@ -3307,10 +3558,53 @@ export interface ActionPayloads {
     gift: ApiStarGift;
     onSuccess: () => void;
   } & WithTabId;
+  unlistGift: {
+    gift: ApiSavedStarGift | ApiStarGiftUnique;
+  } & WithTabId;
   openGiftResalePriceComposerModal: ({
-    peerId: string;
-    gift: ApiSavedStarGift;
+    peerId?: string;
+    gift: ApiSavedStarGift | ApiStarGiftUnique;
   }) & WithTabId;
+  openGiftOnchainOfferModal: {
+    gift: ApiStarGiftUnique;
+  } & WithTabId;
+  closeGiftOnchainOfferModal: WithTabId | undefined;
+  openGiftOnchainOfferDeclineModal: {
+    messageId: number;
+    gift: ApiStarGiftUnique;
+    // Nanotons
+    amount: bigint;
+  } & WithTabId;
+  closeGiftOnchainOfferDeclineModal: WithTabId | undefined;
+  openGiftWalletOperationModal: {
+    gift: ApiStarGiftUnique;
+    operation: GiftWalletOperation;
+    recipientId?: string;
+    message?: ApiFormattedText;
+    shouldShowName?: boolean;
+    // Nanotons
+    price?: bigint;
+    // Seconds
+    offerDuration?: number;
+    offerChatId?: string;
+    offerMessageId?: number;
+  } & WithTabId;
+  closeGiftWalletOperationModal: WithTabId | undefined;
+  clearGiftWalletSaleTransfer: WithTabId | undefined;
+  loadGiftWalletEarnings: WithTabId | undefined;
+  openGiftWalletEarningsPasswordStep: WithTabId | undefined;
+  clearGiftWalletEarningsError: WithTabId | undefined;
+  clearGiftWalletEarningsWithdrawal: WithTabId | undefined;
+  withdrawGiftWalletEarnings: {
+    password: string;
+  } & WithTabId;
+  loadGiftWalletOperation: ({ shouldRefresh?: boolean } & WithTabId) | undefined;
+  sendGiftWalletOperation: {
+    password?: string;
+    passcode?: string;
+    // The fee mode the user confirmed. The send does not switch it while the password screen is open.
+    isGasless?: boolean;
+  } & WithTabId;
   closeGiftInfoModal: WithTabId | undefined;
   closeLockedGiftModal: WithTabId | undefined;
   closeGiftResalePriceComposerModal: WithTabId | undefined;
@@ -3375,6 +3669,19 @@ export interface ActionPayloads {
   } & WithTabId;
   clearGiftWithdrawError: WithTabId | undefined;
   closeGiftWithdrawModal: WithTabId | undefined;
+  openGiftMoveToWalletModal: {
+    gift: ApiSavedStarGift;
+  } & WithTabId;
+  closeGiftMoveToWalletPasswordStep: WithTabId | undefined;
+  clearGiftMoveToWalletError: WithTabId | undefined;
+  closeGiftMoveToWalletModal: WithTabId | undefined;
+  openGramWithdrawModal: {
+    amount: ApiTonAmount;
+  } & WithTabId;
+  openGramWithdrawPasswordStep: WithTabId | undefined;
+  closeGramWithdrawPasswordStep: WithTabId | undefined;
+  clearGramWithdrawError: WithTabId | undefined;
+  closeGramWithdrawModal: WithTabId | undefined;
   openGiftStatusInfoModal: {
     emojiStatus: ApiEmojiStatusCollectible;
   } & WithTabId;
@@ -3437,6 +3744,14 @@ export interface ActionPayloads {
   };
   processStarGiftWithdrawal: {
     gift: ApiInputSavedStarGift;
+    password: string;
+  } & WithTabId;
+  moveGiftToWallet: {
+    shouldKeepOnProfile?: boolean;
+    password?: string;
+  } & WithTabId;
+  checkGramWithdrawal: WithTabId | undefined;
+  withdrawGramEarnings: {
     password: string;
   } & WithTabId;
 
@@ -3517,6 +3832,10 @@ export interface ActionPayloads {
   declineStarGiftOffer: {
     messageId: number;
   } & WithTabId;
+  declineStarGiftOnchainOffer: {
+    // The offer card of the current user
+    messageId: number;
+  } & WithTabId;
 
   openStarsGiftModal: ({
     chatId?: string;
@@ -3545,7 +3864,7 @@ export interface ActionPayloads {
   } & WithTabId;
 
   // Invoice
-  openInvoice: Exclude<ApiInputInvoice, ApiInputInvoiceStarGift> & WithTabId;
+  openInvoice: Exclude<ApiInputInvoice, ApiInputInvoiceStarGift> & { webAppKey?: string } & WithTabId;
 
   // Payment
   validatePaymentPassword: {
@@ -3559,6 +3878,14 @@ export interface ActionPayloads {
 
   openPaymentMessageConfirmDialogOpen: { dialogKey: string } & WithTabId;
   closePaymentMessageConfirmDialogOpen: WithTabId | undefined;
+  requestPaidMessageConfirmation: {
+    chatId: string;
+    messagePriceInStars: number;
+    messagesCount: number;
+    onConfirm: PaidMessageAction;
+  } & WithTabId;
+  sendConfirmedPaidMessage: WithTabId | undefined;
+  closePaidMessageConfirmModal: WithTabId | undefined;
   openPriceConfirmModal: {
     originalAmount: ApiTypeCurrencyAmount;
     newAmount: ApiTypeCurrencyAmount;
@@ -3646,7 +3973,7 @@ export interface ActionPayloads {
 
   uploadContactProfilePhoto: {
     userId: string;
-    file?: File;
+    photo?: ApiAvatarUpload;
     isSuggest?: boolean;
   } & WithTabId;
 
@@ -3662,6 +3989,15 @@ export interface ActionPayloads {
   } & WithTabId;
   closeLocationAccessModal: WithTabId | undefined;
 
+  openMediaAccessModal: {
+    bot: ApiUser;
+    webAppKey: string;
+    kinds: WebAppMediaKind[];
+  } & WithTabId;
+  closeMediaAccessModal: {
+    isAccessGranted: boolean;
+  } & WithTabId;
+
   toggleUserEmojiStatusPermission: {
     botId: string;
     isEnabled: boolean;
@@ -3670,6 +4006,12 @@ export interface ActionPayloads {
 
   toggleUserLocationPermission: {
     botId: string;
+    isAccessGranted: boolean;
+  };
+
+  toggleUserMediaPermission: {
+    botId: string;
+    kind: WebAppMediaKind;
     isAccessGranted: boolean;
   };
 
@@ -3684,6 +4026,7 @@ export interface ActionPayloads {
   requestMessageMediaEditor: {
     chatId: string;
     messageId: number;
+    videoTime?: number;
   } & WithTabId;
   resetMessageMediaEditorRequest: WithTabId | undefined;
 }
@@ -3698,4 +4041,8 @@ export type CallbackAction = Values<{
     action: ActionName;
     payload: (ActionPayloads)[ActionName];
   }
+}>;
+
+export type PaidMessageAction = Extract<CallbackAction, {
+  action: 'sendMessage' | 'sendInlineBotResult' | 'forwardAudio';
 }>;

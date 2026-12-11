@@ -1,0 +1,29 @@
+.address {
+  padding: 0.75rem 1rem;
+  border-radius: 1rem;
+
+  font-size: 1.125rem;
+  line-height: 1.5;
+
+  background-color: var(--color-background-secondary);
+}
+
+// The loading content of `Button` swaps the label for a longer text and a larger spinner, which resizes the button. A
+// small spinner next to the label keeps its size.
+.moveSpinner {
+  --spinner-size: 1.125rem;
+
+  display: inline-flex;
+  margin-inline-start: 0.5rem;
+  vertical-align: text-bottom;
+}
+
+.error {
+  margin-top: 1rem;
+  margin-bottom: 0;
+
+  font-size: 0.875rem;
+  color: var(--color-error);
+  text-align: center;
+  overflow-wrap: anywhere;
+}

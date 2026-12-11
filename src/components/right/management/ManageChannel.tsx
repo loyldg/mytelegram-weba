@@ -4,28 +4,30 @@ import {
 import { getActions, getGlobal, withGlobal } from '../../../global';
 
 import type {
-  ApiAvailableReaction, ApiChat, ApiChatFullInfo, ApiExportedInvite,
+  ApiAvailableReaction, ApiAvatarUpload, ApiChat, ApiChatFullInfo, ApiExportedInvite, ApiPhoto,
 } from '../../../api/types';
-import { ApiMediaFormat } from '../../../api/types';
 import { ManagementProgress, ManagementScreens } from '../../../types';
 
-import { getChatAvatarHash, getHasAdminRight, isChatChannel, isChatPublic } from '../../../global/helpers';
-import { selectChat, selectChatFullInfo, selectIsChatRestricted, selectTabState } from '../../../global/selectors';
-import { formatInteger } from '../../../util/textFormat';
+import {
+  getChatAvatarHash, getHasAdminRight, isChatChannel, isChatPublic,
+} from '../../../global/helpers';
+import {
+  selectChat, selectChatFullInfo, selectIsChatRestricted, selectPeerAvatarPhoto, selectTabState,
+} from '../../../global/selectors';
+import { formatInteger } from '../../../util/text/textFormat';
 
 import useFlag from '../../../hooks/useFlag';
 import useHistoryBack from '../../../hooks/useHistoryBack';
 import useLang from '../../../hooks/useLang';
 import useLastCallback from '../../../hooks/useLastCallback';
-import useMedia from '../../../hooks/useMedia';
 
 import Island from '../../gili/layout/Island';
+import Row, { RowDividerInset, RowIcon } from '../../gili/layout/Row';
 import Switch from '../../gili/primitives/Switch';
 import AvatarEditable from '../../ui/AvatarEditable';
 import ConfirmDialog from '../../ui/ConfirmDialog';
 import FloatingActionButton from '../../ui/FloatingActionButton';
 import InputText from '../../ui/InputText';
-import ListItem from '../../ui/ListItem';
 import TextArea from '../../ui/TextArea';
 
 import './Management.scss';
@@ -40,6 +42,7 @@ type OwnProps = {
 type StateProps = {
   chat: ApiChat;
   chatFullInfo?: ApiChatFullInfo;
+  currentAvatarPhoto?: ApiPhoto;
   progress?: ManagementProgress;
   canChangeInfo?: boolean;
   canInvite?: boolean;
@@ -56,6 +59,7 @@ const ManageChannel = ({
   chatId,
   chat,
   chatFullInfo,
+  currentAvatarPhoto,
   progress,
   canChangeInfo,
   canInvite,
@@ -86,10 +90,9 @@ const ManageChannel = ({
   const [isProfileFieldsTouched, setIsProfileFieldsTouched] = useState(false);
   const [title, setTitle] = useState(currentTitle);
   const [about, setAbout] = useState(currentAbout);
-  const [photo, setPhoto] = useState<File | undefined>();
+  const [photo, setPhoto] = useState<ApiAvatarUpload | undefined>();
   const [error, setError] = useState<string | undefined>();
   const imageHash = chat && getChatAvatarHash(chat);
-  const currentAvatarBlobUrl = useMedia(imageHash, false, ApiMediaFormat.BlobUrl);
   const lang = useLang();
 
   const hasAutoTranslationAvailable = chat && isChatChannel(chat);
@@ -146,8 +149,8 @@ const ManageChannel = ({
     onScreenSelect(ManagementScreens.JoinRequests);
   });
 
-  const handleSetPhoto = useLastCallback((file: File) => {
-    setPhoto(file);
+  const handleSetPhoto = useLastCallback((newPhoto: ApiAvatarUpload) => {
+    setPhoto(newPhoto);
     setIsProfileFieldsTouched(true);
   });
 
@@ -225,9 +228,11 @@ const ManageChannel = ({
     <div className="Management">
       <div className="panel-content custom-scroll">
         <AvatarEditable
-          currentAvatarBlobUrl={currentAvatarBlobUrl}
+          currentAvatarHash={imageHash}
+          currentAvatarPhoto={currentAvatarPhoto}
           onChange={handleSetPhoto}
           disabled={!canChangeInfo}
+          isLoading={isLoading}
         />
         <Island>
           <div className="settings-edit">
@@ -251,102 +256,101 @@ const ManageChannel = ({
             />
           </div>
           {chat.isOwner && (
-            <ListItem icon="lock" multiline onClick={handleClickEditType}>
-              <span className="title">{lang('ChannelType')}</span>
-              <span className="subtitle">{isChannelPublic ? lang('TypePublic') : lang('TypePrivate')}</span>
-            </ListItem>
+            <Row
+              before={<RowIcon name="lock" />}
+              title={lang('ChannelType')}
+              subtitle={isChannelPublic ? lang('TypePublic') : lang('TypePrivate')}
+              dividerInset={RowDividerInset.IconRegular}
+              onClick={handleClickEditType}
+            />
           )}
-          <ListItem
-            icon="message"
-            multiline
+          <Row
+            before={<RowIcon name="message" />}
+            title={lang('Discussion')}
+            subtitle={hasLinkedChat ? lang('DiscussionUnlink') : lang('Add')}
+            dividerInset={RowDividerInset.IconRegular}
             onClick={handleClickDiscussion}
             disabled={!canChangeInfo}
-          >
-            <span className="title">{lang('Discussion')}</span>
-            <span className="subtitle">{hasLinkedChat ? lang('DiscussionUnlink') : lang('Add')}</span>
-          </ListItem>
+          />
           {canInvite && (
-            <ListItem
-              icon="link"
+            <Row
+              before={<RowIcon name="link" />}
+              title={lang('GroupInfoInviteLinks')}
+              subtitle={exportedInvites ? formatInteger(exportedInvites.length) : lang('Loading')}
+              dividerInset={RowDividerInset.IconRegular}
               onClick={handleClickInvites}
-              multiline
               disabled={!exportedInvites}
-            >
-              <span className="title">{lang('GroupInfoInviteLinks')}</span>
-              <span className="subtitle">
-                {exportedInvites ? formatInteger(exportedInvites.length) : lang('Loading')}
-              </span>
-            </ListItem>
+            />
           )}
           {Boolean(chat.joinRequests?.length) && (
-            <ListItem
-              icon="add-user-filled"
+            <Row
+              before={<RowIcon name="add-user-filled" />}
+              title={lang('SubscribeRequests')}
+              subtitle={formatInteger(chat.joinRequests.length)}
+              dividerInset={RowDividerInset.IconRegular}
               onClick={handleClickRequests}
-              multiline
-            >
-              <span className="title">{lang('SubscribeRequests')}</span>
-              <span className="subtitle">
-                {formatInteger(chat.joinRequests.length)}
-              </span>
-            </ListItem>
+            />
           )}
-          <ListItem
-            icon="heart-outline"
-            multiline
+          <Row
+            before={<RowIcon name="heart-outline" />}
+            title={lang('Reactions')}
+            subtitle={chatReactionsDescription}
+            subtitleDir="auto"
+            dividerInset={RowDividerInset.IconRegular}
             onClick={handleClickReactions}
             disabled={!canChangeInfo}
-          >
-            <span className="title">{lang('Reactions')}</span>
-            <span className="subtitle" dir="auto">
-              {chatReactionsDescription}
-            </span>
-          </ListItem>
+          />
           {hasAutoTranslationAvailable && (
-            <ListItem
-              icon="language"
-              narrow
+            <Row
+              before={<RowIcon name="language" />}
+              title={lang('AutomaticTranslation')}
+              after={(
+                <Switch
+                  id="auto-translation"
+                  checked={Boolean(hasAutoTranslation)}
+                />
+              )}
+              dividerInset={RowDividerInset.IconCompact}
               ripple
               disabled={!canToggleAutoTranslation}
               onClick={handleAutoTranslationChange}
-            >
-              <span>{lang('AutomaticTranslation')}</span>
-              <Switch
-                id="auto-translation"
-                checked={Boolean(hasAutoTranslation)}
-              />
-            </ListItem>
+            />
           )}
         </Island>
         <Island>
-          <ListItem
-            icon="admin"
-            multiline
+          <Row
+            before={<RowIcon name="admin" />}
+            title={lang('ChannelAdministrators')}
+            subtitle={adminsCount}
+            dividerInset={RowDividerInset.IconRegular}
             onClick={handleClickAdministrators}
-          >
-            <span className="title">{lang('ChannelAdministrators')}</span>
-            <span className="subtitle">{adminsCount}</span>
-          </ListItem>
-          <ListItem
-            icon="group"
-            multiline
+          />
+          <Row
+            before={<RowIcon name="group" />}
+            title={lang('ChannelSubscribers')}
+            titleDir="auto"
+            subtitle={formatInteger(chat.membersCount!)}
+            subtitleDir="auto"
+            dividerInset={RowDividerInset.IconRegular}
             onClick={handleClickSubscribers}
-          >
-            <span className="title" dir="auto">{lang('ChannelSubscribers')}</span>
-            <span className="subtitle" dir="auto">{formatInteger(chat.membersCount!)}</span>
-          </ListItem>
-          <ListItem
-            icon="delete-user"
-            multiline
+          />
+          <Row
+            before={<RowIcon name="delete-user" />}
+            title={lang('ChannelBlockedUsers')}
+            subtitle={removedUsersCount}
+            dividerInset={RowDividerInset.IconRegular}
             onClick={handleRemovedUsersClick}
-          >
-            <span className="title">{lang('ChannelBlockedUsers')}</span>
-            <span className="subtitle">{removedUsersCount}</span>
-          </ListItem>
+          />
         </Island>
         <Island>
-          <ListItem icon="delete" ripple destructive onClick={openDeleteDialog}>
-            {chat.isOwner ? lang('ChannelDelete') : lang('ChannelLeave')}
-          </ListItem>
+          <Row
+            before={<RowIcon name="delete" />}
+            title={chat.isOwner ? lang('ChannelDelete') : lang('ChannelLeave')}
+            dividerInset={RowDividerInset.IconRegular}
+            tone="destructive"
+            ripple
+            onClick={openDeleteDialog}
+          />
         </Island>
       </div>
       <FloatingActionButton
@@ -383,6 +387,7 @@ export default memo(withGlobal<OwnProps>(
     return {
       chat,
       chatFullInfo: selectChatFullInfo(global, chatId),
+      currentAvatarPhoto: selectPeerAvatarPhoto(global, chatId),
       progress,
       canChangeInfo: getHasAdminRight(chat, 'changeInfo'),
       canInvite: getHasAdminRight(chat, 'inviteUsers'),

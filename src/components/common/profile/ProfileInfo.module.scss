@@ -54,6 +54,14 @@
     opacity: 1;
   }
 
+  // On the plain header over glass the chip is a card like the wallet balance pill
+  .getStatus {
+    @include mixins.with-glass {
+      background: var(--profile-button-background);
+      backdrop-filter: none;
+    }
+  }
+
   :global(.title .custom-emoji) {
     color: var(--color-primary);
   }
@@ -579,7 +587,7 @@
 }
 
 .plain.minimized {
-  --profile-button-background: var(--color-background);
+  --profile-button-background: var(--color-island, var(--color-background));
 }
 
 .hasMusic .info {

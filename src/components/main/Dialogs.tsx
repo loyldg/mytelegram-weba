@@ -106,14 +106,14 @@ const Dialogs = ({ dialogs, currentMessageList }: StateProps) => {
     );
   };
 
-  const renderFormattedTextDialog = (dialog: ApiDialogMessage, title?: string) => {
+  const renderFormattedTextDialog = (dialog: ApiDialogMessage) => {
     const renderedText = renderTextWithEntities(dialog.text);
 
-    return renderTextDialog(renderedText, title);
+    return renderTextDialog(renderedText, dialog.title);
   };
 
-  const renderLocalizedDialog = (dialog: ApiDialogLocalizedMessage, title?: string) => {
-    return renderTextDialog(lang.with(dialog.text), title);
+  const renderLocalizedDialog = (dialog: ApiDialogLocalizedMessage) => {
+    return renderTextDialog(lang.with(dialog.text), dialog.title && lang.withRegular(dialog.title));
   };
 
   const renderError = (error: ApiDialogError) => {

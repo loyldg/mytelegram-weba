@@ -148,6 +148,13 @@
   }
 }
 
+.slideRemoved {
+  .slideInner {
+    opacity: 0;
+    transition: opacity 350ms ease-in-out;
+  }
+}
+
 .slide {
   position: absolute;
   top: 50%;
@@ -692,6 +699,11 @@
   color: var(--color-white);
 }
 
+// Anchors the shared canvas of the caption text to the box it is sized and measured by
+.captionText {
+  position: relative;
+}
+
 .captionText :global(.custom-emoji) {
   vertical-align: middle;
 }
@@ -783,7 +795,10 @@
     --color-text-lighter: #ccc;
     --color-text: #fff;
     --color-default-shadow: rgba(0, 0, 0, 0.3);
-    --color-background-selected: rgba(0, 0, 0, 0.2);
+
+    @include mixins.without-glass {
+      --color-background-selected: rgba(0, 0, 0, 0.2);
+    }
   }
 
   :global(.composer-wrapper) {

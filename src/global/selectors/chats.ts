@@ -1,5 +1,5 @@
 import type {
-  ApiChat, ApiChatFullInfo, ApiChatType,
+  ApiAiComposeStyle, ApiChat, ApiChatFullInfo, ApiChatType,
 } from '../../api/types';
 import type { ChatListType } from '../../types';
 import type { GlobalState, TabArgs } from '../types';
@@ -12,7 +12,9 @@ import { IS_TRANSLATION_SUPPORTED } from '../../util/browser/windowEnvironment';
 import { isUserId } from '../../util/entities/ids';
 import { getCurrentTabId } from '../../util/establishMultitabRole';
 import {
-  getApplicableRestrictionReasons,
+  getBlockingRestrictionReasons,
+  getChatMemberByUserId,
+  getChatMembersOnlineCount,
   getHasAdminRight,
   isChatAdmin,
   isChatChannel,
@@ -21,7 +23,6 @@ import {
   isChatSuperGroup,
   isHistoryClearMessage,
   isUserBot,
-  isUserOnline,
   isUserRightBanned,
 } from '../helpers';
 import { selectChatMessage, selectOutgoingStatus, selectSender } from './messages';
@@ -34,12 +35,23 @@ import {
   selectBot, selectIsCurrentUserPremium, selectUser, selectUserFullInfo,
 } from './users';
 
+export function selectAiChatStyle<T extends GlobalState>(
+  global: T, chatId: string,
+): ApiAiComposeStyle | undefined {
+  return global.aiChatStyleByChatId[chatId];
+}
+
 export function selectChat<T extends GlobalState>(global: T, chatId: string): ApiChat | undefined {
   return global.chats.byId[chatId];
 }
 
 export function selectChatFullInfo<T extends GlobalState>(global: T, chatId: string): ApiChatFullInfo | undefined {
   return global.chats.fullInfoById[chatId];
+}
+
+export function selectChatMember<T extends GlobalState>(global: T, chatId: string, userId: string) {
+  const { adminMembersById, members } = selectChatFullInfo(global, chatId) || {};
+  return adminMembersById?.[userId] || (members && getChatMemberByUserId(members, userId));
 }
 
 export function selectPeerFullInfo<T extends GlobalState>(global: T, peerId: string) {
@@ -61,6 +73,12 @@ export function selectIsChatWithSelf<T extends GlobalState>(global: T, chatId: s
   return chatId === global.currentUserId;
 }
 
+export function selectCanSetVideoCover<T extends GlobalState>(global: T, chatId: string) {
+  const chat = selectChat(global, chatId);
+  return selectIsChatWithSelf(global, chatId) || Boolean(chat && isChatChannel(chat))
+    || Boolean(selectIsChatWithBot(global, chatId));
+}
+
 export function selectIsChatWithBot<T extends GlobalState>(global: T, chatId: string) {
   const user = selectUser(global, chatId);
   return user && isUserBot(user);
@@ -76,21 +94,12 @@ export function selectChatOnlineCount<T extends GlobalState>(global: T, chat: Ap
     return undefined;
   }
 
-  if (!fullInfo.members || fullInfo.members.length === MEMBERS_LOAD_SLICE) {
+  const { members } = fullInfo;
+  if (!members || members.length === MEMBERS_LOAD_SLICE) {
     return fullInfo.onlineCount;
   }
 
-  return fullInfo.members.reduce((onlineCount, { userId }) => {
-    if (
-      !selectIsChatWithSelf(global, userId)
-      && global.users.byId[userId]
-      && isUserOnline(global.users.byId[userId], global.users.statusesById[userId])
-    ) {
-      return onlineCount + 1;
-    }
-
-    return onlineCount;
-  }, 0);
+  return getChatMembersOnlineCount(members, global.users.byId, global.users.statusesById, global.currentUserId);
 }
 
 export function selectIsTrustedBot<T extends GlobalState>(global: T, botId: string) {
@@ -421,7 +430,7 @@ export function selectIsChatRestricted<T extends GlobalState>(global: T, chatId:
   const chat = selectChat(global, chatId);
   if (!chat) return false;
 
-  const activeRestrictions = getApplicableRestrictionReasons(
+  const activeRestrictions = getBlockingRestrictionReasons(
     chat.restrictionReasons, global.appConfig.ignoreRestrictionReasons,
   );
   return activeRestrictions.length > 0;

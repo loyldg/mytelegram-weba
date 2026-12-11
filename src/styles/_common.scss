@@ -7,6 +7,7 @@
 
   video.full-media,
   img.full-media,
+  canvas.full-media,
   img.thumbnail,
   canvas.thumbnail {
     display: block;
@@ -146,6 +147,23 @@
   /* stylelint-disable-next-line no-duplicate-selectors */
   & {
     @include mixins.adapt-padding-to-scrollbar(0.5rem);
+  }
+
+  // Lists lie on the left column glass, so hover and pressed fills are translucent
+  #LeftColumn & {
+    @include mixins.with-glass {
+      --color-chat-hover: var(--color-interactive-element-hover);
+      --color-item-active: var(--color-interactive-element-active);
+
+      background: transparent;
+    }
+  }
+
+  // The right column aliases the hover fills for all its rows
+  #RightColumn & {
+    @include mixins.with-glass {
+      background: transparent;
+    }
   }
 
   &.forum-panel-open {

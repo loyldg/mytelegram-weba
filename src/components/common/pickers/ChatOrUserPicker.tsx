@@ -288,6 +288,7 @@ const ChatOrUserPicker = ({
       <PickerItem
         key={id}
         className={ITEM_CLASS_NAME}
+        testId={`picker-chat-${id}`}
         title={(
           <div className="title-wrapper">
             <FullNameTitle
@@ -385,6 +386,7 @@ const ChatOrUserPicker = ({
             })}
             {Boolean(viewportFooter) && (
               <div
+                key="spacer"
                 className="picker-list-spacer"
                 style={`top: ${topicIds.length * TOPIC_ITEM_HEIGHT_PX}px`}
               />
@@ -518,7 +520,7 @@ function ChatListContent({
         >
           {viewportIds.map(renderItem)}
           {Boolean(viewportFooter) && (
-            <div className="picker-list-spacer" style={`top: ${maxHeight}px`} />
+            <div key="spacer" className="picker-list-spacer" style={`top: ${maxHeight}px`} />
           )}
         </InfiniteScroll>
       ) : viewportIds && !viewportIds.length ? (

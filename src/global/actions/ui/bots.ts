@@ -1,11 +1,12 @@
 import type { ApiChatType } from '../../../api/types';
+import type { BotAppPermissions } from '../../../types';
 import type { ActionReturnType } from '../../types';
 
 import { getCurrentTabId } from '../../../util/establishMultitabRole';
 import { selectTabBrowserState } from '../../helpers';
 import { addTabStateResetterAction } from '../../helpers/meta';
 import { addActionHandler, getGlobal, setGlobal } from '../../index';
-import { updateSharedSettings } from '../../reducers';
+import { updateBotAppPermissions, updateSharedSettings } from '../../reducers';
 import {
   addBrowserTabToOpenList,
   clearOpenedBrowserTabs,
@@ -132,11 +133,6 @@ addActionHandler('updateBrowserCachedSize', (global, actions, payload): ActionRe
   return global;
 });
 
-addActionHandler('setWebAppPaymentSlug', (global, actions, payload): ActionReturnType => {
-  const { key, tabId = getCurrentTabId() } = payload;
-  return updateWebApp(global, key, { slug: payload.slug }, tabId);
-});
-
 addActionHandler('cancelBotTrustRequest', (global, actions, payload): ActionReturnType => {
   const { tabId = getCurrentTabId() } = payload || {};
   return updateTabState(global, {
@@ -156,19 +152,21 @@ addActionHandler('markBotTrusted', (global, actions, payload): ActionReturnType 
     trustedBotIds: Array.from(newTrustedBotIds),
   };
 
-  const tabState = selectTabState(global, tabId);
-  if (tabState.botTrustRequest?.onConfirm) {
-    const { action, payload: callbackPayload } = tabState.botTrustRequest.onConfirm;
-    // @ts-expect-error -- No idea how to type this properly
-    actions[action]({
-      ...(callbackPayload),
-      isWriteAllowed,
-    });
-  }
+  const { botTrustRequest } = selectTabState(global, tabId);
+  if (botTrustRequest?.botId === botId) {
+    if (botTrustRequest.onConfirm) {
+      const { action, payload: callbackPayload } = botTrustRequest.onConfirm;
+      // @ts-expect-error -- No idea how to type this properly
+      actions[action]({
+        ...(callbackPayload),
+        isWriteAllowed,
+      });
+    }
 
-  global = updateTabState(global, {
-    botTrustRequest: undefined,
-  }, tabId);
+    global = updateTabState(global, {
+      botTrustRequest: undefined,
+    }, tabId);
+  }
 
   setGlobal(global);
 });
@@ -306,6 +304,32 @@ addActionHandler('closeLocationAccessModal', (global, actions, payload): ActionR
   }, tabId);
 });
 
+addActionHandler('openMediaAccessModal', (global, actions, payload): ActionReturnType => {
+  const {
+    bot, webAppKey, kinds, tabId = getCurrentTabId(),
+  } = payload;
+
+  return updateTabState(global, {
+    mediaAccessModal: { bot, webAppKey, kinds },
+  }, tabId);
+});
+
+addActionHandler('closeMediaAccessModal', (global, actions, payload): ActionReturnType => {
+  const { isAccessGranted, tabId = getCurrentTabId() } = payload;
+  const modal = selectTabState(global, tabId).mediaAccessModal;
+  if (!modal) return;
+
+  const permissions: BotAppPermissions = {};
+  modal.kinds.forEach((kind) => {
+    permissions[kind] = isAccessGranted;
+  });
+  global = updateBotAppPermissions(global, modal.bot.id, permissions);
+
+  return updateTabState(global, {
+    mediaAccessModal: undefined,
+  }, tabId);
+});
+
 addActionHandler('openRequestPeerModal', (global, actions, payload): ActionReturnType => {
   const {
     botId, chatId, messageId, buttonId, maxQuantity, peerType, tabId = getCurrentTabId(),
@@ -332,3 +356,5 @@ addActionHandler('closeRequestPeerModal', (global, actions, payload): ActionRetu
 });
 
 addTabStateResetterAction('closeBotCreationModal', 'botCreationModal');
+
+addTabStateResetterAction('closeBotInviteModal', 'botInviteModal');

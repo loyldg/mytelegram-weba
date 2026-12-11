@@ -12,14 +12,15 @@ import { clearGlobalForLockScreen, clearPasscodeSettings, updatePasscodeSettings
 import { broadcastPasscodeState, requestDekFromOtherTabs } from './passcode/channel';
 import { requestPasscodeNavigationDek } from './passcode/navigation';
 import { resetSessionStore } from './passcode/sessionStore';
+import { clearLockScreenWallpaperBlobs, clearPlaintextWallpaperBlobs } from './wallpaper/storage';
 import { purgePasscodeCaches } from './cacheApi';
 import { cloneDeep } from './iteratees';
 import { ACCOUNT_SLOT } from './multiaccount';
-import { unsubscribeLocally } from './notifications';
 import { parseJsonWithBigInt } from './numbers';
 import {
   abortPasscodeDisable,
   clearLegacyEncryptedSessionIfAllowed,
+  clearStoryVault,
   forgetDek,
   getDek,
   getDekGeneration,
@@ -32,8 +33,9 @@ import {
   restoreMissingSessionsFromVault,
   setDek,
 } from './passcode';
+import { clearPrivatePushNotifications } from './pushNotifications';
 import { clearAllStoredSessions } from './sessions';
-import { clearLockScreenWallpaperBlobs, clearPlaintextWallpaperBlobs } from './wallpaperStorage';
+import { clearPlaintextStoryRecords } from './storyDrafts';
 
 export async function initGlobal(force: boolean = false, prevGlobal?: GlobalState) {
   prevGlobal = prevGlobal || getGlobal();
@@ -139,6 +141,9 @@ async function applyPasscodeStateOnBootLocked<T extends GlobalState>(global: T):
     meta = await loadPasscodeMeta();
   }
 
+  // Without a passcode, story vault entries are left from an unfinished setup or disable
+  if (!meta) await clearStoryVault().catch(logPlaintextPurgeError);
+
   const hasLegacy = !meta && Boolean(await hasLegacyEncryptedSession());
   if (meta) lockPasscodeSessionStore();
   if (!meta && !hasLegacy) {
@@ -183,7 +188,7 @@ async function applyPasscodeStateOnBootLocked<T extends GlobalState>(global: T):
     localStorage.setItem(IS_SCREEN_LOCKED_CACHE_KEY, 'true');
     await Promise.all([
       purgePasscodePlaintext(hasLegacy),
-      unsubscribeLocally().catch(() => undefined),
+      clearPrivatePushNotifications().catch(() => undefined),
     ]);
     if (didMarkLocked && meta) broadcastPasscodeState(undefined, meta.generation);
     global = clearGlobalForLockScreen(global);
@@ -206,6 +211,7 @@ async function purgePasscodePlaintext(shouldPreserveLegacyAccounts = false) {
   if (!shouldPreserveLegacyAccounts) {
     clearAllStoredSessions();
     await removeAllGlobalCaches().catch(logPlaintextPurgeError);
+    await clearPlaintextStoryRecords().catch(logPlaintextPurgeError);
   }
 
   await Promise.all([

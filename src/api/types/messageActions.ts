@@ -1,5 +1,6 @@
 import type { ApiGroupCall, ApiPhoneCallDiscardReason } from './calls';
 import type { ApiBotApp, ApiFormattedText, ApiPhoto, ApiPollAnswer, ApiTodoItem } from './messages';
+import type { ApiWallpaper } from './misc';
 import type { ApiStarGiftRegular, ApiStarGiftUnique, ApiTypeCurrencyAmount } from './stars';
 import type { ApiBirthday } from './users';
 
@@ -82,6 +83,19 @@ export interface ApiMessageActionSetMessagesTtl extends ActionMediaType {
   autoSettingFromId?: string;
 }
 
+export interface ApiMessageActionSetChatTheme extends ActionMediaType {
+  type: 'setChatTheme';
+  emoticon?: string;
+  gift?: Pick<ApiStarGiftUnique, 'title' | 'number'>;
+}
+
+export interface ApiMessageActionSetChatWallpaper extends ActionMediaType {
+  type: 'setChatWallpaper';
+  isSame?: true;
+  isForBoth?: true;
+  wallpaper?: ApiWallpaper;
+}
+
 export interface ApiMessageActionGameScore extends ActionMediaType {
   type: 'gameScore';
   gameId: string;
@@ -131,6 +145,11 @@ export interface ApiMessageActionRequestedPeer extends ActionMediaType {
 export interface ApiMessageActionManagedBotCreated extends ActionMediaType {
   type: 'managedBotCreated';
   botId: string;
+}
+
+export interface ApiMessageActionBotInvite extends ActionMediaType {
+  type: 'botInvite';
+  inviterId: string;
 }
 
 export interface ApiMessageActionContactSignUp extends ActionMediaType {
@@ -274,6 +293,7 @@ export interface ApiMessageActionGramTransfer extends ActionMediaType {
   amount: bigint;
   peerAddress: string;
   transactionId: string;
+  onrampProviderName?: string;
   comment?: string;
   // Base64, decrypted on the client
   encryptedComment?: string;
@@ -322,6 +342,7 @@ export interface ApiMessageActionStarGiftUnique extends ActionMediaType {
   isRefunded?: true;
   isPrepaidUpgrade?: true;
   isFromOffer?: true;
+  isAssigned?: true;
   gift: ApiStarGiftUnique;
   canExportAt?: number;
   transferStars?: number;
@@ -349,6 +370,10 @@ export interface ApiMessageActionPaidMessagesRefunded extends ActionMediaType {
   type: 'paidMessagesRefunded';
   count: number;
   stars: number;
+}
+
+export interface ApiMessageActionNoPaidMessagesTokenUsed extends ActionMediaType {
+  type: 'noPaidMessagesTokenUsed';
 }
 
 export interface ApiMessageActionPaidMessagesPrice extends ActionMediaType {
@@ -413,6 +438,31 @@ export interface ApiMessageActionStarGiftPurchaseOfferDeclined extends ActionMed
   price: ApiTypeCurrencyAmount;
 }
 
+// The buyer and the owner each get their own card. A message that replies to the card reports the final status.
+export interface ApiMessageActionStarGiftOnchainOffer extends ActionMediaType {
+  type: 'starGiftOnchainOffer';
+  offerId: string;
+  gift: ApiStarGiftUnique;
+  // Nanotons, the gross price of the buyer
+  amount: bigint;
+  feeBps: number;
+  expiresAt: number;
+  offerAddress: string;
+  // The card of the buyer, not a sign of a completed purchase
+  isBuyer?: true;
+  // The NFT reached the buyer
+  isAccepted?: true;
+  // The contract executed the acceptance; the NFT transfer may still be in progress
+  isSettled?: true;
+  isDeclined?: true;
+  isCancelled?: true;
+  isExpired?: true;
+  isCancelling?: true;
+  // Nanotons, the executed amounts
+  buyerRefund?: bigint;
+  fine?: bigint;
+}
+
 export interface ApiMessageActionNewCreatorPending extends ActionMediaType {
   type: 'newCreatorPending';
   newCreatorId: string;
@@ -445,10 +495,11 @@ export type ApiMessageAction = ApiMessageActionUnsupported | ApiMessageActionCha
   | ApiMessageActionChatDeleteUser | ApiMessageActionChatJoinedByLink | ApiMessageActionChannelCreate
   | ApiMessageActionChatMigrateTo | ApiMessageActionChannelMigrateFrom | ApiMessageActionPinMessage
   | ApiMessageActionHistoryClear | ApiMessageActionSetMessagesTtl
+  | ApiMessageActionSetChatTheme | ApiMessageActionSetChatWallpaper
   | ApiMessageActionGameScore | ApiMessageActionPaymentSent | ApiMessageActionPhoneCall
   | ApiMessageActionScreenshotTaken | ApiMessageActionCustomAction | ApiMessageActionBotAllowed
   | ApiMessageActionBoostApply | ApiMessageActionContactSignUp | ApiMessageActionExpiredContent
-  | ApiMessageActionRequestedPeer | ApiMessageActionManagedBotCreated
+  | ApiMessageActionRequestedPeer | ApiMessageActionManagedBotCreated | ApiMessageActionBotInvite
   | ApiMessageActionGroupCall | ApiMessageActionInviteToGroupCall | ApiMessageActionGroupCallScheduled
   | ApiMessageActionChatJoinedByRequest | ApiMessageActionChatJoinedViaCommunity
   | ApiMessageActionWebViewDataSent | ApiMessageActionGiftPremium
@@ -457,10 +508,12 @@ export type ApiMessageAction = ApiMessageActionUnsupported | ApiMessageActionCha
   | ApiMessageActionChannelJoined | ApiMessageActionGiftCode | ApiMessageActionGiveawayLaunch
   | ApiMessageActionGiveawayResults | ApiMessageActionPaymentRefunded | ApiMessageActionGiftStars
   | ApiMessageActionGiftTon | ApiMessageActionPrizeStars | ApiMessageActionStarGift | ApiMessageActionStarGiftUnique
-  | ApiMessageActionPaidMessagesRefunded | ApiMessageActionPaidMessagesPrice | ApiMessageActionSuggestedPostApproval
+  | ApiMessageActionPaidMessagesRefunded | ApiMessageActionNoPaidMessagesTokenUsed | ApiMessageActionPaidMessagesPrice
+  | ApiMessageActionSuggestedPostApproval
   | ApiMessageActionSuggestedPostSuccess | ApiMessageActionSuggestedPostRefund | ApiMessageActionTodoCompletions
   | ApiMessageActionTodoAppendTasks | ApiMessageActionPollAppendAnswer | ApiMessageActionPollDeleteAnswer
   | ApiMessageActionStarGiftPurchaseOffer
-  | ApiMessageActionStarGiftPurchaseOfferDeclined | ApiMessageActionNewCreatorPending
+  | ApiMessageActionStarGiftPurchaseOfferDeclined | ApiMessageActionStarGiftOnchainOffer
+  | ApiMessageActionNewCreatorPending
   | ApiMessageActionChangeCreator | ApiMessageActionNoForwardsToggle | ApiMessageActionNoForwardsRequest
   | ApiMessageActionChangeCommunity | ApiMessageActionGramTransfer | ApiMessageActionWalletTonConnectRequest;

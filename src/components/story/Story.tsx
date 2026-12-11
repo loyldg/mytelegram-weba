@@ -1,7 +1,7 @@
 import {
   memo, useEffect, useMemo, useRef, useState,
 } from '../../lib/teact/teact';
-import { getActions, withGlobal } from '../../global';
+import { getActions, getGlobal, withGlobal } from '../../global';
 
 import type {
   ApiChat,
@@ -18,6 +18,8 @@ import { EDITABLE_STORY_INPUT_CSS_SELECTOR, EDITABLE_STORY_INPUT_ID } from '../.
 import { isChatChannel } from '../../global/helpers';
 import { getPeerTitle } from '../../global/helpers/peers';
 import {
+  selectCanEditStory,
+  selectCanRepostStory,
   selectChat,
   selectIsCurrentUserFrozen,
   selectIsCurrentUserPremium,
@@ -35,6 +37,7 @@ import captureKeyboardListeners from '../../util/captureKeyboardListeners';
 import { formatMediaDuration } from '../../util/dates/duration';
 import download from '../../util/download';
 import { isUserId } from '../../util/entities/ids';
+import { getIsKeyboardShortcut } from '../../util/keyboardShortcuts';
 import { formatRecentTimestamp, secondsToDate } from '../../util/localization/dateFormat';
 import { formatStarsAsIcon } from '../../util/localization/format';
 import { round } from '../../util/math';
@@ -49,6 +52,7 @@ import useCanvasBlur from '../../hooks/useCanvasBlur';
 import useCurrentOrPrev from '../../hooks/useCurrentOrPrev';
 import useEffectWithPrevDeps from '../../hooks/useEffectWithPrevDeps';
 import useFlag from '../../hooks/useFlag';
+import useKeyboardShortcutHint from '../../hooks/useKeyboardShortcutHint';
 import useLang from '../../hooks/useLang';
 import useLastCallback from '../../hooks/useLastCallback';
 import useLongPress from '../../hooks/useLongPress';
@@ -96,6 +100,7 @@ interface StateProps {
   forwardSender?: ApiPeer;
   fromPeer?: ApiPeer;
   story?: ApiTypeStory;
+  isLeaving?: boolean;
   isMuted: boolean;
   orderedIds?: number[];
   shouldForcePause?: boolean;
@@ -108,10 +113,11 @@ interface StateProps {
   withHeaderAnimation?: boolean;
   paidMessagesStars?: number;
   isAccountFrozen?: boolean;
+  canEditStory?: boolean;
+  canRepostStory?: boolean;
 }
 
 const VIDEO_MIN_READY_STATE = IS_SAFARI ? 4 : 3;
-const SPACEBAR_CODE = 32;
 
 const STEALTH_MODE_NOTIFICATION_DURATION = 4000;
 const NOTIFICATION_OPTIONS = {
@@ -129,8 +135,9 @@ function Story({
   isMuted,
   isArchivedStories,
   isPrivateStories,
-  story,
-  orderedIds,
+  story: storyProp,
+  isLeaving,
+  orderedIds: orderedIdsProp,
   isSingleStory,
   dimensions,
   shouldForcePause,
@@ -144,6 +151,8 @@ function Story({
   withHeaderAnimation,
   paidMessagesStars,
   isAccountFrozen,
+  canEditStory,
+  canRepostStory,
   onDelete,
   onClose,
   onReport,
@@ -160,6 +169,9 @@ function Story({
     openChat,
     showNotification,
     openStoryPrivacyEditor,
+    openStoryEditor,
+    openStoryPublisher,
+    closeStoryViewer,
     loadPeerSettings,
     fetchChat,
     loadStoryViews,
@@ -168,7 +180,12 @@ function Story({
   const serverTime = getServerTime();
 
   const lang = useLang();
+  const closeLabel = useKeyboardShortcutHint(lang('Close'), 'closeStoryViewer');
   const { isMobile } = useAppLayout();
+  const story = useCurrentOrPrev(
+    isLeaving && storyProp && 'isDeleted' in storyProp ? undefined : storyProp, true, !isLeaving,
+  );
+  const orderedIds = useCurrentOrPrev(orderedIdsProp, true, !isLeaving);
   const [isComposerHasFocus, markComposerHasFocus, unmarkComposerHasFocus] = useFlag(false);
   const [isStoryPlaybackRequested, playStory, pauseStory] = useFlag(false);
   const [isStoryPlaying, markStoryPlaying, unmarkStoryPlaying] = useFlag(false);
@@ -281,12 +298,6 @@ function Story({
   useStoryPreloader(peerId, storyId);
 
   useEffect(() => {
-    if (storyId) {
-      viewStory({ peerId, storyId });
-    }
-  }, [storyId, peerId]);
-
-  useEffect(() => {
     loadPeerSkippedStories({ peerId });
   }, [peerId]);
 
@@ -359,6 +370,11 @@ function Story({
     if (hasAllData || isUnsupportedVideo || isUnsupportedStory) handlePlayStory();
   }, [hasAllData, isUnsupportedVideo, isUnsupportedStory]);
 
+  const isStoryShown = isStoryPlaying && (hasFullData || isUnsupportedStory);
+  useEffect(() => {
+    if (isStoryShown) viewStory({ peerId, storyId });
+  }, [isStoryShown, peerId, storyId]);
+
   useBackgroundMode(unmarkAppFocused, markAppFocused);
 
   useEffect(() => {
@@ -395,10 +411,10 @@ function Story({
     }
 
     function handleKeyDown(e: KeyboardEvent) {
-      if (e.keyCode === SPACEBAR_CODE) {
-        e.preventDefault();
-        setIsPausedBySpacebar(!isPausedBySpacebar);
-      }
+      if (!getIsKeyboardShortcut(e, 'toggleStoryPlayback')) return;
+
+      e.preventDefault();
+      setIsPausedBySpacebar(!isPausedBySpacebar);
     }
 
     document.addEventListener('keydown', handleKeyDown);
@@ -469,10 +485,22 @@ function Story({
     }
   });
 
+  const handleArrowKey = useLastCallback((e: KeyboardEvent) => {
+    if (getIsKeyboardShortcut(e, 'previousStory')) {
+      handleOpenPrevStory();
+    } else if (getIsKeyboardShortcut(e, 'nextStory')) {
+      handleOpenNextStory();
+    } else {
+      return false;
+    }
+
+    return true;
+  });
+
   useEffect(() => {
     return !getIsAnimating() && !isComposerHasFocus ? captureKeyboardListeners({
-      onRight: handleOpenNextStory,
-      onLeft: handleOpenPrevStory,
+      onRight: handleArrowKey,
+      onLeft: handleArrowKey,
     }) : undefined;
   }, [getIsAnimating, isComposerHasFocus]);
 
@@ -502,6 +530,15 @@ function Story({
 
   const handleInfoPrivacyEdit = useLastCallback(() => {
     openStoryPrivacyEditor();
+  });
+
+  const handleEditStoryClick = useLastCallback(() => {
+    closeStoryViewer();
+    openStoryEditor({ peerId, storyId });
+  });
+
+  const handleRepostStoryClick = useLastCallback(() => {
+    openStoryPublisher({ peerId: getGlobal().currentUserId!, repost: { peerId, storyId } });
   });
 
   const handleInfoPrivacyClick = useLastCallback(() => {
@@ -736,6 +773,13 @@ function Story({
             onOpen={handleDropdownMenuOpen}
             onClose={handleDropdownMenuClose}
           >
+            {canEditStory && <MenuItem icon="edit" onClick={handleEditStoryClick}>{lang('StoryEdit')}</MenuItem>}
+            {canRepostStory && (
+              <MenuItem icon="forward" onClick={handleRepostStoryClick}>{lang('StoryRepost')}</MenuItem>
+            )}
+            {isOut && isUserStory && (
+              <MenuItem icon="lock" onClick={handleInfoPrivacyEdit}>{lang('StoryEditPrivacy')}</MenuItem>
+            )}
             {canCopyLink && <MenuItem icon="copy" onClick={handleCopyStoryLink}>{lang('CopyLink')}</MenuItem>}
             {canPinToProfile && (
               <MenuItem icon="save-story" onClick={handlePinClick}>
@@ -773,7 +817,7 @@ function Story({
             round
             size="tiny"
             color="translucent-white"
-            ariaLabel={lang('Close')}
+            ariaLabel={closeLabel}
             onClick={onClose}
             iconName="close"
           />
@@ -964,6 +1008,7 @@ export default memo(withGlobal<OwnProps>((global, {
   const tabState = selectTabState(global);
   const {
     storyViewer: {
+      peerId: currentPeerId,
       isMuted,
       viewModal,
       isPrivacyModalOpen,
@@ -983,7 +1028,7 @@ export default memo(withGlobal<OwnProps>((global, {
   const story = selectPeerStory(global, peerId, storyId);
   const isLoadedStory = story && 'content' in story;
   const shouldForcePause = Boolean(
-    paymentMessageConfirmDialogKey
+    paymentMessageConfirmDialogKey || tabState.paidMessageConfirmModal
     || viewModal || forwardedStoryId || tabState.reactionPicker?.storyId || reportModal || isPrivacyModalOpen
     || isPremiumModalOpen || isDeleteModalOpen || safeLinkModalUrl || isStealthModalOpen || mapModal || giftInfoModal,
   );
@@ -1004,6 +1049,7 @@ export default memo(withGlobal<OwnProps>((global, {
     forwardSender,
     fromPeer,
     story,
+    isLeaving: currentPeerId !== peerId,
     orderedIds: storyList?.storyIdsByPeerId[peerId],
     isMuted,
     isCurrentUserPremium: selectIsCurrentUserPremium(global),
@@ -1016,5 +1062,7 @@ export default memo(withGlobal<OwnProps>((global, {
     withHeaderAnimation,
     paidMessagesStars,
     isAccountFrozen,
+    canEditStory: story ? selectCanEditStory(global, story) : undefined,
+    canRepostStory: story ? selectCanRepostStory(global, story) : undefined,
   };
 })(Story));

@@ -12,7 +12,7 @@ import {
 } from '../../index';
 import {
   addChatListIds,
-  addUnreadMentions,
+  addUnreadMention,
   deleteChatMessages,
   deletePeerPhoto,
   leaveChat,
@@ -20,6 +20,7 @@ import {
   replaceChatMessages,
   replacePeerPhotos,
   replacePinnedTopicIds,
+  updateAiChatStyle,
   updateChat,
   updateChatFullInfo,
   updateChatListType,
@@ -231,6 +232,11 @@ addActionHandler('apiUpdate', (global, actions, update): ActionReturnType => {
       const isLocal = isLocalMessageId(id);
 
       const chat = selectChat(global, chatId);
+      // A new dialog needs its server mute settings and read state before notifying
+      if (!isLocal && !chat?.isListed && !chat?.isNotJoined) {
+        actions.loadTopChats({ messageToNotify: message });
+      }
+
       if (!chat) {
         return undefined;
       }
@@ -241,11 +247,7 @@ addActionHandler('apiUpdate', (global, actions, update): ActionReturnType => {
         global = addUnreadMessageToCounter(global, chatId, message);
 
         if (hasMention) {
-          global = addUnreadMentions({
-            global,
-            chatId,
-            ids: [id],
-          });
+          global = addUnreadMention(global, chatId, message);
         }
       }
 
@@ -401,6 +403,13 @@ addActionHandler('apiUpdate', (global, actions, update): ActionReturnType => {
         if (isFolderActive) {
           global = updateTabState(global, { activeChatFolder: 0 }, tabId);
         }
+
+        // A new folder can reuse the deleted folder's ID
+        if (isDeleted && tabState.unreadOnlyFolderIds?.includes(id)) {
+          global = updateTabState(global, {
+            unreadOnlyFolderIds: tabState.unreadOnlyFolderIds.filter((folderId) => folderId !== id),
+          }, tabId);
+        }
       });
 
       const newChatFoldersById = !isDeleted ? { ...chatFoldersById, [id]: folder } : omit(chatFoldersById, [id]);
@@ -507,6 +516,10 @@ addActionHandler('apiUpdate', (global, actions, update): ActionReturnType => {
       return global;
     }
 
+    case 'updateAiChatStyle': {
+      return updateAiChatStyle(global, update.chatId, update.style);
+    }
+
     case 'updatePendingJoinRequests': {
       const { chatId, requestsPending, recentRequesterIds } = update;
       const chat = global.chats.byId[chatId];
@@ -559,6 +572,15 @@ addActionHandler('apiUpdate', (global, actions, update): ActionReturnType => {
       if (!chat?.isForum) return undefined;
 
       actions.loadTopicById({ chatId, topicId });
+
+      return undefined;
+    }
+
+    case 'updateTopicEdit': {
+      const { chatId, topicId, topicEdit } = update;
+
+      global = updateTopic(global, chatId, topicId, topicEdit);
+      setGlobal(global);
 
       return undefined;
     }

@@ -15,7 +15,7 @@ import { toSignedLittleBuffer } from '../Helpers';
 // eslint-disable-next-line no-restricted-globals
 const CACHING_SUPPORTED = typeof self !== 'undefined' && self.localStorage !== undefined;
 
-const CACHE_KEY = 'GramJs:apiCache:4';
+const CACHE_KEY = 'GramJs:apiCache:5';
 
 const BOOL_TRUE = bufferFromHex('b5757299');
 const BOOL_FALSE = bufferFromHex('379779bc');
@@ -162,7 +162,7 @@ function getArgFromReader(
                 return reader.tgReadDate();
             default:
                 return arg.isBareType
-                    ? classes[arg.type].fromReader(reader)
+                    ? arg.type.split('.').reduce((namespace, name) => namespace[name], classes).fromReader(reader)
                     : reader.tgReadObject();
         }
     }

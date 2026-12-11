@@ -5,11 +5,13 @@ import {
 import { getActions, withGlobal } from '../../../global';
 
 import type {
+  ApiAvailableReaction,
   ApiKeyboardButton,
   ApiMessage,
   ApiPeer,
   ApiUser,
   KeyboardButtonGiftOffer,
+  KeyboardButtonGiftOnchainOffer,
   KeyboardButtonNoForwardsRequest,
 } from '../../../api/types';
 import type { ApiMessageAction } from '../../../api/types/messageActions';
@@ -26,6 +28,7 @@ import { MESSAGE_APPEARANCE_DELAY, SERVICE_NOTIFICATIONS_USER_ID } from '../../.
 import { getMessageHtmlId, getUserFullName } from '../../../global/helpers';
 import { getPeerTitle } from '../../../global/helpers/peers';
 import { getMessageReplyInfo } from '../../../global/helpers/replies';
+import { formatWalletProviderName } from '../../../global/helpers/wallet';
 import {
   selectActionMessageBg,
   selectChat,
@@ -43,15 +46,17 @@ import { selectThreadReadState } from '../../../global/selectors/threads';
 import { IS_TAURI } from '../../../util/browser/globalEnvironment';
 import { IS_ANDROID, IS_FLUID_BACKGROUND_SUPPORTED } from '../../../util/browser/windowEnvironment';
 import buildClassName from '../../../util/buildClassName';
-import { getMtpEphemeralMessageId, isLocalMessageId } from '../../../util/keys/messageKey';
+import { getMessageKey, getMtpEphemeralMessageId, isLocalMessageId } from '../../../util/keys/messageKey';
 import { getServerTime } from '../../../util/serverTime';
 import { isElementInViewport } from '../../../util/visibility/isElementInViewport';
+import { getStarGiftOnchainOfferStatus } from '../../common/helpers/gifts';
 import { preventMessageInputBlur } from '../helpers/preventMessageInputBlur';
 
 import useAppLayout from '../../../hooks/useAppLayout';
 import useContextMenuHandlers from '../../../hooks/useContextMenuHandlers';
 import useEnsureMessage from '../../../hooks/useEnsureMessage';
 import useFlag from '../../../hooks/useFlag';
+import useForceUpdate from '../../../hooks/useForceUpdate';
 import { type ObserveFn, useOnIntersect } from '../../../hooks/useIntersectionObserver';
 import useLang from '../../../hooks/useLang';
 import useLastCallback from '../../../hooks/useLastCallback';
@@ -67,6 +72,7 @@ import GiveawayPrize from './actions/GiveawayPrize';
 import GramTransfer from './actions/GramTransfer';
 import NoForwardsRequest from './actions/NoForwardsRequest';
 import StarGift from './actions/StarGift';
+import StarGiftOnchainOffer from './actions/StarGiftOnchainOffer';
 import StarGiftPurchaseOffer from './actions/StarGiftPurchaseOffer';
 import StarGiftUnique from './actions/StarGiftUnique';
 import SuggestedBirthday from './actions/SuggestedBirthday';
@@ -75,6 +81,7 @@ import SuggestedPostApproval from './actions/SuggestedPostApproval';
 import SuggestedPostBalanceTooLow from './actions/SuggestedPostBalanceTooLow';
 import SuggestedPostRejected from './actions/SuggestedPostRejected';
 import WalletTonConnectRequest from './actions/WalletTonConnectRequest';
+import WallpaperPreview from './actions/WallpaperPreview';
 import ContextMenuContainer from './ContextMenuContainer';
 import InlineButtons from './InlineButtons';
 import Reactions from './reactions/Reactions';
@@ -97,6 +104,7 @@ type OwnProps = {
 };
 
 type StateProps = {
+  actionMessageBg: string;
   sender?: ApiPeer;
   currentUserId?: string;
   isInsideTopic?: boolean;
@@ -104,11 +112,12 @@ type StateProps = {
   focusDirection?: FocusDirection;
   noFocusHighlight?: boolean;
   replyMessage?: ApiMessage;
-  actionMessageBg?: string;
   isCurrentUserPremium?: boolean;
   isInSelectMode?: boolean;
   hasUnreadReaction?: boolean;
   hasUnreadPollVote?: boolean;
+  availableReactions?: ApiAvailableReaction[];
+  hasActiveReactions?: boolean;
   isResizingContainer?: boolean;
   scrollTargetPosition?: ScrollTargetPosition;
   isAccountFrozen?: boolean;
@@ -116,6 +125,7 @@ type StateProps = {
   transferPeer?: ApiUser;
   isTransferLoading?: boolean;
   shouldLoopStickers?: boolean;
+  onchainOfferBusyOperation?: 'acceptOffer' | 'cancelOffer' | 'declineOffer';
 };
 
 const SINGLE_LINE_ACTIONS = new Set<ApiMessageAction['type']>([
@@ -136,6 +146,7 @@ const WITH_LINK_BREAKS_ACTIONS = new Set<ApiMessageAction['type']>([
 const ActionMessage = ({
   message,
   threadId,
+  actionMessageBg,
   sender,
   currentUserId,
   appearanceOrder,
@@ -148,11 +159,12 @@ const ActionMessage = ({
   focusDirection,
   noFocusHighlight,
   replyMessage,
-  actionMessageBg,
   isCurrentUserPremium,
   isInSelectMode,
   hasUnreadReaction,
   hasUnreadPollVote,
+  availableReactions,
+  hasActiveReactions,
   isResizingContainer,
   scrollTargetPosition,
   isAccountFrozen,
@@ -160,6 +172,7 @@ const ActionMessage = ({
   transferPeer,
   isTransferLoading,
   shouldLoopStickers,
+  onchainOfferBusyOperation,
   observeIntersectionForBottom,
   observeIntersectionForLoading,
   observeIntersectionForPlaying,
@@ -182,25 +195,34 @@ const ActionMessage = ({
     focusMessage,
     openGiftOfferAcceptModal,
     declineStarGiftOffer,
+    openGiftWalletOperationModal,
     showNotification,
     toggleNoForwards,
   } = getActions();
 
   const ref = useRef<HTMLDivElement>();
+  const forceUpdate = useForceUpdate();
 
   const { id, chatId } = message;
   const action = message.content.action!;
   const isLocal = isLocalMessageId(id);
 
-  const isTextHidden = HIDDEN_TEXT_ACTIONS.has(action.type);
+  const messageReplyInfo = getMessageReplyInfo(message);
+  const { replyToMsgId, replyToPeerId } = messageReplyInfo || {};
+
+  const onchainOffer = action.type === 'starGiftOnchainOffer' ? action : undefined;
+  const isOnchainOfferResolution = Boolean(onchainOffer && replyToMsgId);
+  const onchainOfferCard = isOnchainOfferResolution ? undefined : onchainOffer;
+
+  const isTextHidden = HIDDEN_TEXT_ACTIONS.has(action.type)
+    || Boolean(onchainOfferCard)
+    || (action.type === 'setChatWallpaper' && !action.isSame
+      && Boolean(action.wallpaper?.document && !action.wallpaper.isPattern));
   const isSingleLine = SINGLE_LINE_ACTIONS.has(action.type);
   const withLinkBreaks = WITH_LINK_BREAKS_ACTIONS.has(action.type);
   const isFluidMultiline = IS_FLUID_BACKGROUND_SUPPORTED && !isSingleLine;
   const isClickableText = action.type === 'suggestedPostSuccess';
-  const isNarrowMessage = action.type === 'starGiftPurchaseOfferDeclined';
-
-  const messageReplyInfo = getMessageReplyInfo(message);
-  const { replyToMsgId, replyToPeerId } = messageReplyInfo || {};
+  const isNarrowMessage = action.type === 'starGiftPurchaseOfferDeclined' || isOnchainOfferResolution;
 
   const withServiceReactions = Boolean(message.areReactionsPossible && message?.reactions?.results?.length);
 
@@ -213,7 +235,17 @@ const ActionMessage = ({
   const shouldRenderNoForwardsButtons = action.type === 'noForwardsRequest'
     && !message.isOutgoing && !action.isExpired && !hasNoForwardsRequestExpired;
 
-  const shouldRenderInlineButtons = shouldRenderGiftOfferButtons || shouldRenderNoForwardsButtons;
+  // Both sides get their cards from the service chat, so the `buyer` flag, not the direction, gives the role
+  const onchainOfferStatus = onchainOfferCard && getStarGiftOnchainOfferStatus(onchainOfferCard, getServerTime());
+  const canReviewOnchainOffer = Boolean(onchainOfferCard && !onchainOfferCard.isBuyer
+    && onchainOfferStatus === 'active');
+  // After the term, the buyer can still withdraw, and the fine may be zero
+  const canWithdrawOnchainOffer = Boolean(onchainOfferCard?.isBuyer
+    && (onchainOfferStatus === 'active' || onchainOfferStatus === 'awaitingRefund'));
+  const shouldRenderOnchainOfferButtons = canReviewOnchainOffer || canWithdrawOnchainOffer;
+
+  const shouldRenderInlineButtons = shouldRenderGiftOfferButtons || shouldRenderNoForwardsButtons
+    || shouldRenderOnchainOfferButtons;
 
   const shouldSkipRender = isInsideTopic && action.type === 'topicCreate';
 
@@ -247,7 +279,30 @@ const ActionMessage = ({
     ],
   ], [lang]);
 
+  // As in the Android app, the owner declines from the review or the context menu, so the card has one button
+  const onchainOfferInlineButtons: KeyboardButtonGiftOnchainOffer[][] = useMemo(() => [[{
+    action: { type: 'giftOnchainOffer', buttonType: canReviewOnchainOffer ? 'review' : 'withdraw' },
+    text: lang(onchainOfferBusyOperation ? 'Loading'
+      : canReviewOnchainOffer ? 'GiftOnchainOfferReview' : 'GiftOnchainOfferWithdraw'),
+  }]], [lang, canReviewOnchainOffer, onchainOfferBusyOperation]);
+
   const [isRejectOfferDialogOpen, openRejectOfferDialog, closeRejectOfferDialog] = useFlag(false);
+
+  const openOnchainOfferOperation = useLastCallback((operation: 'acceptOffer' | 'cancelOffer') => {
+    // As in the Android app, only a sent acceptance is reported; otherwise the busy card ignores the tap
+    if (onchainOfferBusyOperation) {
+      if (onchainOfferBusyOperation === 'acceptOffer') {
+        showNotification({ message: { key: 'GiftOnchainOfferAcceptPending' } });
+      }
+      return;
+    }
+
+    const { gift, amount, feeBps } = onchainOfferCard!;
+    // The card carries the fee of this offer; the gift inside it may not
+    openGiftWalletOperationModal({
+      gift: { ...gift, feeBps }, operation, price: amount, offerChatId: chatId, offerMessageId: id,
+    });
+  });
 
   const handleInlineButtonClick = useLastCallback((button: ApiKeyboardButton) => {
     if (button.action.type === 'giftOffer') {
@@ -263,6 +318,8 @@ const ActionMessage = ({
       } else if (button.action.buttonType === 'reject') {
         openRejectOfferDialog();
       }
+    } else if (button.action.type === 'giftOnchainOffer') {
+      openOnchainOfferOperation(button.action.buttonType === 'review' ? 'acceptOffer' : 'cancelOffer');
     } else if (button.action.type === 'noForwardsRequest') {
       if (action.type === 'noForwardsRequest') {
         const isAccept = button.action.buttonType === 'accept';
@@ -303,7 +360,7 @@ const ActionMessage = ({
   });
 
   const {
-    isContextMenuOpen, contextMenuAnchor, isContextMenuAltKeyPressed,
+    isContextMenuOpen, contextMenuAnchor,
     handleBeforeContextMenu, handleContextMenu,
     handleContextMenuClose, handleContextMenuHide,
   } = useContextMenuHandlers(
@@ -314,6 +371,8 @@ const ActionMessage = ({
     getIsMessageListReady,
   );
   const isContextMenuShown = contextMenuAnchor !== undefined;
+  // Menu animations delay visibility updates, so chips mount their animated emoji before a reaction is picked there
+  const withAnimatedReactions = hasActiveReactions || isContextMenuOpen;
 
   const handleMouseDown = (e: React.MouseEvent<HTMLDivElement, MouseEvent>) => {
     preventMessageInputBlur(e);
@@ -476,6 +535,15 @@ const ActionMessage = ({
         break;
       }
 
+      case 'starGiftOnchainOffer': {
+        if (replyToMsgId) {
+          focusMessage({ chatId: message.chatId, threadId, messageId: replyToMsgId });
+        } else if (canReviewOnchainOffer) {
+          openOnchainOfferOperation('acceptOffer');
+        }
+        break;
+      }
+
       case 'channelJoined': {
         toggleChannelRecommendations({ chatId });
         break;
@@ -509,6 +577,21 @@ const ActionMessage = ({
 
   const fullContent = useMemo(() => {
     switch (action.type) {
+      case 'setChatWallpaper': {
+        if (action.isSame || !action.wallpaper?.document || action.wallpaper.isPattern) return undefined;
+        return (
+          <div className={styles.contentBox}>
+            <WallpaperPreview
+              wallpaper={action.wallpaper}
+              observeIntersection={observeIntersectionForLoading}
+            />
+            <div className={styles.suggestedText}>
+              <ActionMessageText message={message} isInsideTopic={isInsideTopic} />
+            </div>
+          </div>
+        );
+      }
+
       case 'chatEditPhoto': {
         if (!action.photo) return undefined;
         return (
@@ -573,12 +656,17 @@ const ActionMessage = ({
         );
       }
 
-      case 'gramTransfer':
+      case 'gramTransfer': {
+        // The service chat names an onramp provider as the wallet history does, and no other sender
+        const peerName = message.chatId !== SERVICE_NOTIFICATIONS_USER_ID ? transferPeerName
+          : action.onrampProviderName ? formatWalletProviderName(action.onrampProviderName)
+            : lang('WalletUnknownUser');
+
         return (
           <GramTransfer
             action={action}
             localMessageId={message.previousLocalId ?? (isLocal ? message.id : undefined)}
-            peerName={message.chatId === SERVICE_NOTIFICATIONS_USER_ID ? lang('WalletUnknownUser') : transferPeerName}
+            peerName={peerName}
             isOutgoing={message.isOutgoing}
             isSending={message.sendingState === 'messageSendingStatePending'}
             isFailed={message.sendingState === 'messageSendingStateFailed'}
@@ -587,6 +675,7 @@ const ActionMessage = ({
             onClick={handleClick}
           />
         );
+      }
 
       case 'starGift':
         return (
@@ -619,6 +708,19 @@ const ActionMessage = ({
             observeIntersectionForLoading={observeIntersectionForLoading}
             observeIntersectionForPlaying={observeIntersectionForPlaying}
             onClick={shouldRenderGiftOfferButtons ? handleClick : undefined}
+          />
+        );
+
+      case 'starGiftOnchainOffer':
+        if (!onchainOfferCard) return undefined;
+        return (
+          <StarGiftOnchainOffer
+            action={onchainOfferCard}
+            hasButtons={shouldRenderOnchainOfferButtons}
+            observeIntersectionForLoading={observeIntersectionForLoading}
+            observeIntersectionForPlaying={observeIntersectionForPlaying}
+            onClick={canReviewOnchainOffer ? handleClick : undefined}
+            onExpire={forceUpdate}
           />
         );
 
@@ -665,7 +767,8 @@ const ActionMessage = ({
     }
   }, [
     action, message, observeIntersectionForLoading, sender, observeIntersectionForPlaying, shouldRenderGiftOfferButtons,
-    transferPeerName, isTransferLoading, shouldLoopStickers, isLocal, lang,
+    transferPeerName, isTransferLoading, shouldLoopStickers, isLocal, lang, isInsideTopic,
+    onchainOfferCard, canReviewOnchainOffer, shouldRenderOnchainOfferButtons, forceUpdate,
   ]);
 
   if ((isInsideTopic && action.type === 'topicCreate') || action.type === 'phoneCall') {
@@ -738,6 +841,13 @@ const ActionMessage = ({
               onClick={handleInlineButtonClick}
             />
           )}
+          {shouldRenderOnchainOfferButtons && (
+            <InlineButtons
+              className={styles.inlineButtons}
+              inlineButtons={onchainOfferInlineButtons}
+              onClick={handleInlineButtonClick}
+            />
+          )}
           {shouldRenderNoForwardsButtons && (
             <InlineButtons
               className={styles.inlineButtons}
@@ -751,7 +861,6 @@ const ActionMessage = ({
         <ContextMenuContainer
           isOpen={isContextMenuOpen}
           anchor={contextMenuAnchor}
-          isAltKeyPressed={isContextMenuAltKeyPressed}
           message={message}
           messageListType="thread"
           threadId={threadId}
@@ -765,6 +874,8 @@ const ActionMessage = ({
           isOutside
           message={message}
           threadId={threadId}
+          availableReactions={availableReactions}
+          withAnimatedEmoji={withAnimatedReactions}
           observeIntersection={observeIntersectionForPlaying}
           isCurrentUserPremium={isCurrentUserPremium}
           isAccountFrozen={isAccountFrozen}
@@ -826,8 +937,11 @@ export default memo(withGlobal<OwnProps>(
 
     // Read only for a transfer card, so other service messages do not re-render on the setting
     const shouldLoopStickers = isTransfer ? selectShouldLoopStickers(global) : undefined;
+    const onchainOfferBusyOperation = messageAction?.type === 'starGiftOnchainOffer'
+      ? tabState.busyOnchainOfferMessages?.[message.id] : undefined;
 
     return {
+      actionMessageBg: selectActionMessageBg(global, message.chatId),
       sender,
       currentUserId: global.currentUserId,
       isCurrentUserPremium,
@@ -837,9 +951,10 @@ export default memo(withGlobal<OwnProps>(
       isInsideTopic,
       replyMessage,
       isInSelectMode: selectIsInSelectMode(global),
-      actionMessageBg: selectActionMessageBg(global),
       hasUnreadReaction,
       hasUnreadPollVote,
+      availableReactions: message.reactions ? global.reactions.availableReactions : undefined,
+      hasActiveReactions: Boolean(tabState.activeReactions[getMessageKey(message)]?.length),
       isResizingContainer,
       scrollTargetPosition,
       isAccountFrozen,
@@ -847,6 +962,7 @@ export default memo(withGlobal<OwnProps>(
       transferPeer,
       isTransferLoading,
       shouldLoopStickers,
+      onchainOfferBusyOperation,
     };
   },
 )(ActionMessage));

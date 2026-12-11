@@ -1,7 +1,7 @@
 import type {
-  ApiMessage, ApiMessagePoll, ApiPollResult, ApiPollResults, ApiQuickReply, ApiSponsoredMessage,
-  ApiWebPage,
+  ApiMessage, ApiMessagePoll, ApiPollResult, ApiPollResults, ApiQuickReply, ApiSponsoredMessage, ApiWebPage,
   ApiWebPageFull,
+  ApiWidget,
 } from '../../api/types';
 import type {
   MessageList,
@@ -41,6 +41,8 @@ import {
   selectChatScheduledMessages,
   selectCurrentMessageIds,
   selectCurrentMessageList,
+  selectFirstUnreadId,
+  selectIsViewportNewest,
   selectListedIds,
   selectMessageIdsByGroupId,
   selectOutlyingLists,
@@ -54,6 +56,7 @@ import {
 } from '../selectors';
 import { selectThreadIdFromMessage, selectThreadInfo, selectThreadLocalStateParam } from '../selectors/threads';
 import { removeUnreadMentions } from './chats';
+import { deleteMessageWidgetStorage } from './messageWidgetStorage';
 import { removeIdFromSearchResults } from './middleSearch';
 import { removeUnreadPollVotes } from './polls';
 import { removeUnreadReactions } from './reactions';
@@ -77,7 +80,9 @@ export function updateCurrentMessageList<T extends GlobalState>(
   shouldReplaceLast?: boolean,
   ...[tabId = getCurrentTabId()]: TabArgs<T>
 ): T {
-  const { messageLists, aiMessageEditorModal, aiMessageEditorPendingResult } = selectTabState(global, tabId);
+  const {
+    messageLists, globalThemePreviewChatId, aiMessageEditorModal, aiMessageEditorPendingResult, pendingBotStart,
+  } = selectTabState(global, tabId);
   let newMessageLists: MessageList[];
   if (shouldReplaceHistory || IS_TEST) {
     newMessageLists = chatId ? [{ chatId, threadId, type }] : [];
@@ -109,6 +114,8 @@ export function updateCurrentMessageList<T extends GlobalState>(
 
   return updateTabState(global, {
     messageLists: newMessageLists,
+    globalThemePreviewChatId: nextList?.chatId === globalThemePreviewChatId ? globalThemePreviewChatId : undefined,
+    pendingBotStart: nextList?.chatId === pendingBotStart?.botId ? pendingBotStart : undefined,
     aiMessageEditorModal: hasChanged ? undefined : aiMessageEditorModal,
     aiMessageEditorPendingResult: hasChanged ? undefined : aiMessageEditorPendingResult,
   }, tabId);
@@ -213,7 +220,11 @@ export function updateEphemeralMessage<T extends GlobalState>(
   let ephemeralById = store?.ephemeralById || {};
   if (message.anchorMsgId) {
     const anchor = selectChatMessage(global, message.chatId, message.anchorMsgId);
-    if (anchor && (anchor.content.action || anchor.groupedId || anchor.isDeleting)) return global;
+    if (anchor && (
+      anchor.content.action || anchor.groupedId || anchor.isDeleting
+      // The overlay keeps the anchor's sender, so a bot may only stand in for its own messages
+      || (anchor.senderId !== message.ephemeralBotId && anchor.viaBotId !== message.ephemeralBotId)
+    )) return global;
 
     const previous = Object.values(ephemeralById).find(({ anchorMsgId }) => anchorMsgId === message.anchorMsgId);
     if (previous && previous.id !== message.id) {
@@ -376,6 +387,21 @@ export function updateChatMessage<T extends GlobalState>(
   });
 }
 
+export function updateMessageWidgetData<T extends GlobalState>(
+  global: T,
+  chatId: string,
+  messageId: number,
+  data: Partial<Pick<ApiWidget, 'chatData' | 'publicData' | 'publicDataHash'>>,
+): T {
+  const message = selectChatMessage(global, chatId, messageId);
+  const widget = message?.content.widget;
+  if (!widget) return global;
+
+  return updateChatMessage(global, chatId, messageId, {
+    content: { ...message.content, widget: { ...widget, ...omitUndefined(data) } },
+  });
+}
+
 export function updateScheduledMessage<T extends GlobalState>(
   global: T, chatId: string, messageId: number, messageUpdate: Partial<ApiMessage>,
 ): T {
@@ -443,8 +469,10 @@ export function deleteChatMessages<T extends GlobalState>(
   messageIds: number[],
   options?: {
     shouldPreserveMedia?: boolean;
+    shouldPreserveWidgetStorage?: boolean;
   },
 ): T {
+  if (!options?.shouldPreserveWidgetStorage) global = deleteMessageWidgetStorage(global, chatId, messageIds);
   const byId = selectChatMessages(global, chatId);
   if (!byId) {
     return global;
@@ -713,6 +741,42 @@ export function safeReplaceViewportIds<T extends GlobalState>(
     areSortedArraysEqual(currentIds, newIds) ? currentIds : newIds,
     tabId,
   );
+}
+
+export function trimViewportToLatest<T extends GlobalState>(
+  global: T,
+  chatId: string,
+  threadId: ThreadId,
+  ...[tabId = getCurrentTabId()]: TabArgs<T>
+): T {
+  // Another instance of the same list may still be shown, e.g. after jumping to a message with replaced history
+  const currentMessageList = selectCurrentMessageList(global, tabId);
+  if (
+    currentMessageList?.chatId === chatId
+    && currentMessageList.threadId === threadId
+    && currentMessageList.type === 'thread'
+  ) {
+    return global;
+  }
+
+  const viewportIds = selectViewportIds(global, chatId, threadId, tabId);
+  if (
+    !viewportIds
+    || viewportIds.length <= MESSAGE_LIST_SLICE
+    || !selectIsViewportNewest(global, chatId, threadId, tabId)
+  ) {
+    return global;
+  }
+
+  const newIds = viewportIds.slice(-MESSAGE_LIST_SLICE);
+
+  // Keep the first unread message in the viewport, like incoming messages do
+  const firstUnreadId = selectFirstUnreadId(global, chatId, threadId);
+  if (firstUnreadId && firstUnreadId >= viewportIds[0] && firstUnreadId < newIds[0]) {
+    return global;
+  }
+
+  return replaceTabThreadParam(global, chatId, threadId, 'viewportIds', newIds, tabId);
 }
 
 export function safeReplacePinnedIds<T extends GlobalState>(
@@ -995,6 +1059,11 @@ export function replaceWebPage<T extends GlobalState>(
   webPageId: string,
   webPage: ApiWebPage,
 ) {
+  // Refetched entities are usually unchanged, and a new object would rerender every message that shows it
+  if (areDeepEqual(selectWebPage(global, webPageId), webPage)) {
+    return global;
+  }
+
   return {
     ...global,
     messages: {
@@ -1024,7 +1093,7 @@ export function updatePoll<T extends GlobalState>(
     ...pollUpdate,
     results,
   } satisfies ApiMessagePoll;
-  if (!updatedPoll.summary?.id) {
+  if (!updatedPoll.summary?.id || areDeepEqual<ApiMessagePoll | undefined>(poll, updatedPoll)) {
     return global;
   }
 
@@ -1133,4 +1202,18 @@ export function updatePollVote<T extends GlobalState>(
       resultByOption: newResultByOption,
     },
   });
+}
+
+export function updateRequestedAlbumKey<T extends GlobalState>(global: T, albumKey: string, isRequested: boolean): T {
+  const { requestedAlbumKeys = {} } = global.messages;
+
+  return {
+    ...global,
+    messages: {
+      ...global.messages,
+      requestedAlbumKeys: isRequested
+        ? { ...requestedAlbumKeys, [albumKey]: true }
+        : omit(requestedAlbumKeys, [albumKey]),
+    },
+  };
 }

@@ -1,5 +1,6 @@
 import type { CallbackAction } from '../../global/types';
 import type { IconName } from '../../types/icons';
+import type { MediaEditState, VideoProcessingParams, VideoQualityLevel } from '../../types/mediaEditor';
 import type { AdvancedLangFnParameters, RegularLangFnParameters } from '../../util/localization';
 import type {
   ApiContact,
@@ -8,6 +9,7 @@ import type {
   ApiMessageEntity,
   ApiPhoto,
   ApiReaction,
+  ApiSticker,
   ApiVideo,
 } from './messages';
 import type { ApiPremiumSection } from './payments';
@@ -34,6 +36,12 @@ export interface ApiInitialArgs {
   hasPasskeySupport?: boolean;
 }
 
+export type ApiAccountConnection = Pick<ApiInitialArgs,
+  'platform' | 'langCode' | 'shouldAllowHttpTransport' | 'shouldForceHttpTransport'
+> & {
+  sessionData: ApiSessionData;
+};
+
 export type ApiPasskeyOption = {
   publicKey: PublicKeyCredentialRequestOptionsJSON;
 };
@@ -49,6 +57,7 @@ export interface ApiOnProgress {
   ): void;
 
   isCanceled?: boolean;
+  abortController?: AbortController;
 }
 
 export interface ApiAttachment {
@@ -87,8 +96,26 @@ export interface ApiAttachment {
   ttlSeconds?: number;
   isRoundVideo?: boolean;
   shouldSendInHighQuality?: boolean;
+  editState?: MediaEditState;
+  videoProcessing?: VideoProcessingParams;
+  videoQualityLevel?: VideoQualityLevel;
+  shouldSendAsGif?: true;
+  attachedStickers?: ApiSticker[];
+  isFromMessageMedia?: true;
+  sourceBlobUrl?: string;
+  videoCover?: {
+    blobUrl: string;
+    width: number;
+    height: number;
+  };
 
   gif?: ApiVideo;
+}
+
+export interface ApiAvatarUpload {
+  file: File;
+  video?: File;
+  videoStartTs?: number;
 }
 
 export interface ApiWallpaperSettings {
@@ -113,6 +140,31 @@ export interface ApiWallpaper {
   isDefault?: boolean;
   settings?: ApiWallpaperSettings;
 }
+
+export type ApiBaseTheme = 'classic' | 'day' | 'night' | 'tinted';
+
+export interface ApiThemeSettings {
+  baseTheme: ApiBaseTheme;
+  accentColor: string;
+  outgoingColors?: string[];
+  areOutgoingColorsAnimated?: boolean;
+  outboxAccentColor?: string;
+  wallpaper?: ApiWallpaper;
+}
+
+export interface ApiChatTheme {
+  emoticon: string;
+  isDefault?: boolean;
+  settings: ApiThemeSettings[];
+}
+
+export type ApiPeerTheme = {
+  type: 'emoticon';
+  emoticon: string;
+} | {
+  type: 'gift';
+  settings: ApiThemeSettings[];
+};
 
 export interface ApiSession {
   hash: string;
@@ -172,6 +224,7 @@ export type ApiNotification = {
   icon?: IconName;
   customEmojiIconId?: string;
   shouldUseCustomIcon?: boolean;
+  avatarPeerId?: string;
   dismissAction?: CallbackAction;
 } & ({
   message: string;
@@ -187,6 +240,7 @@ export type ApiDialogError = {
 
 export type ApiDialogMessage = {
   type: 'message';
+  title?: string;
   text: ApiFormattedText;
 };
 
@@ -197,6 +251,7 @@ export type ApiDialogContact = {
 
 export type ApiDialogLocalizedMessage = {
   type: 'localized';
+  title?: RegularLangFnParameters;
   text: AdvancedLangFnParameters;
 };
 
@@ -273,6 +328,9 @@ export interface ApiCountryCode extends ApiCountry {
   patterns?: string[];
 }
 
+export type ApiStoryFeatureAvailability = 'enabled' | 'premium' | 'disabled';
+export type ApiStarGiftResaleAvailability = 'default' | 'visible' | 'hidden';
+
 export interface ApiAppConfig {
   hash: number;
   emojiSounds: Record<string, string>;
@@ -283,6 +341,7 @@ export interface ApiAppConfig {
   urlAuthDomains: string[];
   whitelistedDomains: string[];
   webAppAllowedProtocols: string[];
+  areWidgetsDisabled?: boolean;
   premiumInvoiceSlug?: string;
   premiumBotUsername: string;
   isPremiumPurchaseBlocked: boolean;
@@ -305,6 +364,10 @@ export interface ApiAppConfig {
   canDisplayAutoarchiveSetting?: boolean;
   storyViewersExpirePeriod: number;
   storyChangelogUserId: string;
+  storiesPosting: ApiStoryFeatureAvailability;
+  storiesEntities: ApiStoryFeatureAvailability;
+  storyLinksLimit: number;
+  weatherSearchUsername: string;
   maxPinnedStoriesCount: number;
   groupTranscribeLevelMin: number;
   canLimitNewMessagesWithoutPremium: boolean;
@@ -347,12 +410,19 @@ export interface ApiAppConfig {
   tonStargiftResaleAmountMax?: bigint;
   tonStargiftResaleAmountMin?: bigint;
   tonStargiftResaleCommissionPermille?: number;
+  isStarGiftFixedSaleEnabled?: boolean;
+  isStarGiftFragmentResaleEnabled?: boolean;
+  isStarGiftOnchainOfferEnabled?: boolean;
+  starGiftTonResale?: ApiStarGiftResaleAvailability;
+  starGiftStarsResale?: ApiStarGiftResaleAvailability;
   tonUsdRate?: number;
   tonTopupUrl: string;
   isWalletAvailable?: boolean;
   // Transfers below this are hidden from the wallet history
   walletTransferMinNanos?: bigint;
   walletGaslessDailyTransfers?: number;
+  // Collection slugs, such as `PlushPepe`, whose gifts can color the wallet card
+  walletCardBackgroundCollections?: string[];
   oldWalletBotUsername?: string;
   pollMaxAnswers: number;
   pollClosePeriodMax: number;
@@ -361,6 +431,7 @@ export interface ApiAppConfig {
   todoItemsMax: number;
   todoTitleLengthMax: number;
   todoItemLengthMax: number;
+  quoteLengthMax: number;
   ignoreRestrictionReasons?: string[];
   needAgeVideoVerification?: boolean;
   verifyAgeBotUsername?: string;
@@ -517,17 +588,23 @@ export type ApiLimitType =
   | 'maxReactions'
   | 'moreAccounts'
   | 'aiComposeToneSaved'
-  | 'botsCreate';
+  | 'botsCreate'
+  | 'storyCaptionLength'
+  | 'storiesExpiring'
+  | 'storiesWeekly'
+  | 'storiesMonthly'
+  | 'storySuggestedReactions';
 
 export type ApiLimitTypeWithModal = Exclude<ApiLimitType, (
   'messageLength' | 'captionLength' | 'aboutLength' | 'stickersFaved' | 'savedGifs' | 'recommendedChannels'
   | 'moreAccounts'
-  | 'maxReactions' | 'aiComposeToneSaved' | 'botsCreate'
+  | 'maxReactions' | 'aiComposeToneSaved' | 'botsCreate' | 'storyCaptionLength' | 'storySuggestedReactions'
 )>;
 
 export type ApiLimitTypeForPromo = Exclude<ApiLimitType,
   'uploadMaxFileparts' | 'messageLength' | 'chatlistInvites' | 'chatlistJoined' | 'savedDialogsPinned'
-  | 'maxReactions' | 'aiComposeToneSaved' | 'botsCreate'
+  | 'maxReactions' | 'aiComposeToneSaved' | 'botsCreate' | 'storyCaptionLength' | 'storiesExpiring' | 'storiesWeekly'
+  | 'storiesMonthly' | 'storySuggestedReactions'
 >;
 
 export type ApiPeerNotifySettings = {

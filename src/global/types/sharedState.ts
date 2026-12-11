@@ -2,6 +2,7 @@ import type { ApiLanguage } from '../../api/types';
 import type {
   AnimationLevel, FoldersPosition, IThemeSettings, PerformanceType, Point, Size, ThemeKey, TimeFormat,
 } from '../../types';
+import type { KeyboardShortcutId } from '../../util/keyboardShortcuts/registry';
 
 export interface SharedState {
   cacheVersion: number;
@@ -21,9 +22,10 @@ export interface SharedSettings {
   instantViewFontSizeAdjust: number;
   animationLevel: AnimationLevel;
   foldersPosition: FoldersPosition;
-  // This can be deleted after September 2025, along with the corresponding migration
+  // Set once the user picks an animation level or a performance option, so that migrations of the defaults keep it
   wasAnimationLevelSetManually?: boolean;
   messageSendKeyCombo: 'enter' | 'ctrl-enter';
+  keyboardShortcuts: Partial<Record<KeyboardShortcutId, string | false>>;
   shouldReplaceTextShortcuts: boolean;
   browserCachedPosition?: Point;
   browserCachedSize?: Size;

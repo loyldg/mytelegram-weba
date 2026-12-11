@@ -1,3 +1,5 @@
+@use "../../../../styles/mixins";
+
 .root {
   position: absolute;
   z-index: var(--z-left-header);
@@ -8,8 +10,10 @@
   height: 0;
   border-radius: var(--border-radius-island);
 
-  background-color: var(--color-background);
-  box-shadow: var(--shadow-chat-list-panel);
+  @include mixins.glass-fill;
+
+  // The column glass behind is blurred already, and a blur inside the list would re-render on every scroll
+  backdrop-filter: none;
 
   /* stylelint-disable plugin/no-low-performance-animation-properties */
   transition:
@@ -19,17 +23,24 @@
   corner-shape: squircle;
   /* stylelint-enable plugin/no-low-performance-animation-properties */
 
+  @include mixins.glass-pane-rows;
+
   > [data-is-panel-open] ~ [data-is-panel-open] {
     box-shadow: inset 0 1px var(--color-borders);
   }
 
+  @include mixins.dark-without-glass {
+    box-shadow: inset 0 0 0 1px var(--color-borders);
+  }
+
+  // The player is a pane on the island, not an island of its own
   .panePlayer {
     border-radius: 0;
     box-shadow: none;
-  }
 
-  :global(html.theme-dark) & {
-    box-shadow: inset 0 0 0 1px var(--color-borders);
+    @include mixins.with-glass {
+      background-color: transparent;
+    }
   }
 
   :global(body.no-page-transitions) & {
@@ -46,3 +57,5 @@
     width: auto;
   }
 }
+
+@include mixins.glass-pane-row-keyframes;

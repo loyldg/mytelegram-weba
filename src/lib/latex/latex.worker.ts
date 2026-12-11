@@ -1,6 +1,5 @@
 export type LatexRequest = {
   type: 'init';
-  moduleUrl: string;
 } | {
   type: 'render';
   source: string;
@@ -21,12 +20,16 @@ type TemmlModule = typeof import('temml');
 const MAX_MARKUP_LENGTH = 64 * 1024; // 64KB
 const MAX_NODE_COUNT = 1024;
 const MARKUP_TOKEN_REGEX = /<[^>]*>|[^<]+/g;
+// Temml emits `id`s only as `\label` targets for `\ref`, which needs `temml.postProcess`
+const ID_ATTRIBUTE_REGEX = / id="[^"]*"/g;
+// Limits user-specified sizes (`\rule`, `\kern`, etc.) to [em, pt]. See `patches/temml@*.patch` for negative and absolute sizes
+const MAX_SIZE: [number, number] = [20, 240];
 
 let temml: TemmlModule['default'];
 
 self.onmessage = ({ data }: MessageEvent<LatexRequest>) => {
   if (data.type === 'init') {
-    void initializeTemml(data.moduleUrl);
+    void initializeTemml();
     return;
   }
 
@@ -36,10 +39,9 @@ self.onmessage = ({ data }: MessageEvent<LatexRequest>) => {
   } satisfies LatexResponse);
 };
 
-async function initializeTemml(moduleUrl: string) {
+async function initializeTemml() {
   try {
-    // Vite breaks Temml on build. https://github.com/ronkok/Temml/pull/128
-    temml = ((await import(/* @vite-ignore */ moduleUrl)) as TemmlModule).default;
+    temml = (await import('temml')).default;
     self.postMessage({ type: 'ready' } satisfies LatexResponse);
   } catch {
     self.postMessage({ type: 'error' } satisfies LatexResponse);
@@ -52,7 +54,8 @@ function renderLatex(source: string, isBlock?: boolean) {
       displayMode: isBlock,
       throwOnError: true,
       trust: false,
-    });
+      maxSize: MAX_SIZE,
+    }).replace(ID_ATTRIBUTE_REGEX, '');
 
     if (markup.length > MAX_MARKUP_LENGTH) return undefined;
 

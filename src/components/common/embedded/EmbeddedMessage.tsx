@@ -1,39 +1,48 @@
-import { useMemo } from '../../../lib/teact/teact';
+import {
+  Fragment, useCallback, useEffect, useMemo, useRef, useState,
+} from '../../../lib/teact/teact';
 
 import type {
   ApiChat,
   ApiInputSuggestedPostInfo,
   ApiMessage, ApiPeer, ApiReplyInfo, MediaContainer,
 } from '../../../api/types';
+import type { GlobalState } from '../../../global/types';
 import type { ObserveFn } from '../../../hooks/useIntersectionObserver';
-import type { ChatTranslatedMessages, TranslationTone } from '../../../types';
+import type { TranslatedMessage, TranslationTone } from '../../../types';
 import type { IconName } from '../../../types/icons';
 
 import { TON_CURRENCY_CODE } from '../../../config';
+import { requestMeasure } from '../../../lib/fasterdom/fasterdom';
 import {
-  getMessageIsSpoiler,
-  getMessageRoundVideo,
   isChatChannel,
   isChatGroup,
   isMessageTranslatable,
 } from '../../../global/helpers';
-import { getMediaContentTypeDescription } from '../../../global/helpers/messageSummary';
 import { getPeerTitle } from '../../../global/helpers/peers';
-import { getRichMessagePreviewText } from '../../../global/helpers/richMessage';
+import { filterPreviewEntities, getMessagePreviewMedia } from '../../../global/helpers/preview/messagePreview';
+import { selectReplyOptionText, selectWebPageFromMessage } from '../../../global/selectors';
 import buildClassName from '../../../util/buildClassName';
 import { isUserId } from '../../../util/entities/ids';
 import { formatCalendarDate, secondsToDate } from '../../../util/localization/dateFormat';
 import { formatStarsAsIcon, formatTonAsIcon } from '../../../util/localization/format';
+import { normalizeRichQuote } from '../../../util/text/richQuote';
+import sliceFormattedText from '../../../util/text/sliceFormattedText';
 import renderText from '../helpers/renderText';
 import { renderTextWithEntities } from '../helpers/renderTextWithEntities';
 
+import useSelector from '../../../hooks/data/useSelector';
 import useLang from '../../../hooks/useLang';
+import useLastCallback from '../../../hooks/useLastCallback';
+import useResizeObserver from '../../../hooks/useResizeObserver';
+import useUniqueId from '../../../hooks/useUniqueId';
 import useMessageTranslation from '../../middle/message/hooks/useMessageTranslation';
 
+import RichText from '../../iv/RichText';
 import RippleEffect from '../../ui/RippleEffect';
-import CompactMediaPreview, { canRenderCompactMediaPreview } from '../CompactMediaPreview';
+import CompactMediaPreview from '../CompactMediaPreview';
 import Icon from '../icons/Icon';
-import MessageSummary from '../MessageSummary';
+import MessagePreview from '../MessagePreview';
 import PeerColorWrapper from '../PeerColorWrapper';
 
 import './EmbeddedMessage.scss';
@@ -52,7 +61,7 @@ type OwnProps = {
   noUserColors?: boolean;
   isProtected?: boolean;
   isInComposer?: boolean;
-  chatTranslations?: ChatTranslatedMessages;
+  translation?: TranslatedMessage;
   requestedChatTranslationLanguage?: string;
   requestedChatTranslationTone?: TranslationTone;
   isOpen?: boolean;
@@ -68,6 +77,10 @@ type OwnProps = {
 const NBSP = '\u00A0';
 const EMOJI_SIZE = 17;
 
+function selectQuoteLengthMax(global: GlobalState) {
+  return global.appConfig.quoteLengthMax;
+}
+
 const EmbeddedMessage = ({
   className,
   message,
@@ -82,7 +95,7 @@ const EmbeddedMessage = ({
   isProtected,
   isInComposer,
   noUserColors,
-  chatTranslations,
+  translation,
   requestedChatTranslationLanguage,
   requestedChatTranslationTone,
   isMediaNsfw,
@@ -93,6 +106,9 @@ const EmbeddedMessage = ({
   onClick,
   onPictogramClick,
 }: OwnProps) => {
+  const containerId = useUniqueId();
+  const quoteRich = replyInfo?.type === 'message' ? replyInfo.quoteRich : undefined;
+  const normalizedQuoteRich = useMemo(() => quoteRich?.map(normalizeRichQuote), [quoteRich]);
   const containedMedia: MediaContainer | undefined = useMemo(() => {
     const media = (replyInfo?.type === 'message' && replyInfo.replyMedia) || message?.content;
     if (!media) {
@@ -103,21 +119,77 @@ const EmbeddedMessage = ({
       content: media,
     };
   }, [message, replyInfo]);
-  const hasPictogram = canRenderCompactMediaPreview(containedMedia?.content);
+  const optionMedia = message || containedMedia;
+  const selectOptionText = useCallback((global: GlobalState) => (
+    optionMedia && replyInfo?.type === 'message'
+      ? selectReplyOptionText(global, optionMedia, replyInfo) : undefined
+  ), [optionMedia, replyInfo]);
+  const replyOptionText = useSelector(selectOptionText);
+  // Poll options always show a check, like in other clients; todo items reflect their completion
+  const isReplyOptionCompleted = replyInfo?.type === 'message' && (
+    replyInfo.pollOption !== undefined
+    || optionMedia?.content.todo?.completions?.some((completion) => completion.itemId === replyInfo.todoItemId)
+  );
+  const selectContainedWebPage = useCallback((global: GlobalState) => (
+    containedMedia ? selectWebPageFromMessage(global, containedMedia) : undefined
+  ), [containedMedia]);
+  const replyWebPage = replyInfo?.type === 'message' ? replyInfo.replyWebPage : undefined;
+  const webPage = useSelector(selectContainedWebPage);
+  const previewMedia = useMemo(() => (
+    containedMedia && getMessagePreviewMedia(containedMedia, { webPage: replyWebPage || webPage })
+  ), [containedMedia, replyWebPage, webPage]);
+  const hasPictogram = Boolean(previewMedia);
 
-  const isRoundVideo = Boolean(containedMedia && getMessageRoundVideo(containedMedia));
-  const isSpoiler = Boolean(containedMedia && getMessageIsSpoiler(containedMedia)) || isMediaNsfw;
+  const isSpoiler = previewMedia?.isSpoiler || isMediaNsfw;
   const isQuote = Boolean(replyInfo?.type === 'message' && replyInfo.isQuote);
   const replyForwardInfo = replyInfo?.type === 'message' ? replyInfo.replyFrom : undefined;
+  const isMultiline = isQuote || Boolean(replyForwardInfo);
+  const quoteLengthMax = useSelector(selectQuoteLengthMax);
+
+  // A rebuilt reply info is still the same reply, so only its target and quote reset the expansion
+  const replyToMsgId = replyInfo?.type === 'message' ? replyInfo.replyToMsgId : undefined;
+  const replyQuoteText = replyInfo?.type === 'message' ? replyInfo.quoteText?.text : undefined;
+
+  const textRef = useRef<HTMLParagraphElement>();
+  const [isClamped, setIsClamped] = useState(false);
+  const [isExpanded, setIsExpanded] = useState(false);
+  const checkIsClamped = useLastCallback(() => {
+    requestMeasure(() => {
+      const element = textRef.current;
+      if (element) setIsClamped(element.scrollHeight > element.clientHeight);
+    });
+  });
+  useResizeObserver(textRef, checkIsClamped, !isMultiline || isExpanded);
+
+  // The component is reused when the composer switches to another reply
+  useEffect(() => {
+    setIsExpanded(false);
+    setIsClamped(false);
+    if (isMultiline) checkIsClamped();
+  }, [isMultiline, message?.id, replyToMsgId, replyQuoteText, checkIsClamped]);
+
+  const canExpand = isMultiline && isClamped && !isExpanded;
+
+  const handleClick = useLastCallback((e: React.MouseEvent) => {
+    if (canExpand) {
+      e.stopPropagation();
+      setIsExpanded(true);
+      return;
+    }
+
+    onClick?.(e);
+  });
 
   const shouldTranslate = message && isMessageTranslatable(message);
   const { translatedText, translatedRichMessage } = useMessageTranslation(
-    chatTranslations, message?.chatId, shouldTranslate ? message?.id : undefined,
+    translation, message?.chatId, shouldTranslate ? message?.id : undefined,
     requestedChatTranslationLanguage, requestedChatTranslationTone,
   );
-  const translatedPreview = useMemo(() => translatedRichMessage
-    ? { text: getRichMessagePreviewText(translatedRichMessage) } : translatedText,
-  [translatedRichMessage, translatedText]);
+
+  // Edits and translations can grow the text without resizing the clamped box
+  useEffect(() => {
+    if (isMultiline) checkIsClamped();
+  }, [isMultiline, message, translatedText, translatedRichMessage, checkIsClamped]);
 
   const lang = useLang();
 
@@ -176,17 +248,64 @@ const EmbeddedMessage = ({
       );
     }
 
+    if (replyOptionText) {
+      return (
+        <>
+          <Icon
+            name={isReplyOptionCompleted ? 'select-filled' : 'placeholder'}
+            className={buildClassName('embedded-option-icon in-text-icon', !isReplyOptionCompleted && 'is-incomplete')}
+          />
+          {renderTextWithEntities({
+            ...filterPreviewEntities(replyOptionText),
+            asPreview: true,
+            emojiSize: EMOJI_SIZE,
+            observeIntersectionForLoading,
+            observeIntersectionForPlaying,
+          })}
+        </>
+      );
+    }
+
+    if (normalizedQuoteRich?.length) {
+      return normalizedQuoteRich.map((text, index) => (
+        <Fragment key={index}>
+          {index > 0 && '\n'}
+          <RichText
+            text={text}
+            asPreview
+            unsupportedText={lang('MessageUnsupported')}
+            containerId={containerId}
+            observeIntersectionForLoading={observeIntersectionForLoading}
+            observeIntersectionForPlaying={observeIntersectionForPlaying}
+          />
+        </Fragment>
+      ));
+    }
+
     if (replyInfo?.type === 'message' && replyInfo.quoteText) {
+      const quoteText = sliceFormattedText(filterPreviewEntities(replyInfo.quoteText), quoteLengthMax);
+
       return renderTextWithEntities({
-        text: replyInfo.quoteText.text,
-        entities: replyInfo.quoteText.entities,
+        text: quoteText.text,
+        entities: quoteText.entities,
         asPreview: true,
         emojiSize: EMOJI_SIZE,
       });
     }
 
     if (!message) {
-      return customText || renderMediaContentType(containedMedia) || NBSP;
+      if (customText) return customText;
+
+      return containedMedia
+        ? (
+          <MessagePreview
+            message={containedMedia}
+            replyWebPage={replyWebPage}
+            thumbs="external"
+            emojiSize={EMOJI_SIZE}
+          />
+        )
+        : NBSP;
     }
 
     if (noCaptions) {
@@ -194,25 +313,15 @@ const EmbeddedMessage = ({
     }
 
     return (
-      <MessageSummary
+      <MessagePreview
         message={message}
-        noEmoji={hasPictogram}
-        forcedText={translatedPreview}
+        thumbs={hasPictogram ? 'external' : undefined}
+        translatedText={translatedText}
+        translatedRichMessage={translatedRichMessage}
         observeIntersectionForLoading={observeIntersectionForLoading}
         observeIntersectionForPlaying={observeIntersectionForPlaying}
         emojiSize={EMOJI_SIZE}
       />
-    );
-  }
-
-  function renderMediaContentType(media?: MediaContainer) {
-    if (!media || media.content.text) return NBSP;
-    const description = getMediaContentTypeDescription(lang, media.content, {});
-    if (!description) return NBSP;
-    return (
-      <span>
-        {renderText(description)}
-      </span>
     );
   }
 
@@ -256,7 +365,8 @@ const EmbeddedMessage = ({
       }
     }
 
-    const isReplyToQuote = isInComposer && Boolean(replyInfo && 'quoteText' in replyInfo && replyInfo?.quoteText);
+    const isReplyToQuote = isInComposer && replyInfo?.type === 'message'
+      && Boolean(replyInfo.quoteText || replyInfo.quoteRich?.length);
 
     return (
       <span className="embedded-sender-wrapper">
@@ -310,16 +420,16 @@ const EmbeddedMessage = ({
         suggestedPostInfo && 'is-suggested-post',
       )}
       dir={lang.isRtl ? 'rtl' : undefined}
-      onClick={onClick}
+      data-testid="embedded-message"
+      onClick={onClick || canExpand ? handleClick : undefined}
     >
-      <div className="hover-effect" />
       <RippleEffect />
-      {hasPictogram && (
+      {previewMedia && (
         <CompactMediaPreview
-          media={containedMedia?.content}
+          media={previewMedia.media}
           className="embedded-thumb"
           isPictogram
-          isRound={isRoundVideo}
+          isRound={previewMedia.isRound}
           isProtected={isProtected}
           isSpoiler={isSpoiler}
           actionIcon={pictogramActionIcon}
@@ -329,7 +439,14 @@ const EmbeddedMessage = ({
         />
       )}
       <div className="message-text">
-        <p className={buildClassName('embedded-text-wrapper', isQuote && 'multiline')}>
+        <p
+          ref={textRef}
+          className={buildClassName(
+            'embedded-text-wrapper shared-canvas-container',
+            isMultiline && 'multiline',
+            isExpanded && 'expanded',
+          )}
+        >
           {renderTextContent()}
         </p>
         <div className="message-title">

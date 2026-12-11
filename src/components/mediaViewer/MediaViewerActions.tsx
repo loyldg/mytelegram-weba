@@ -2,10 +2,10 @@ import { memo, useMemo } from '../../lib/teact/teact';
 import { getActions, withGlobal } from '../../global';
 
 import type { ApiChat, ApiChatFullInfo } from '../../api/types';
-import type { ActiveDownloads, MediaViewerOrigin, MessageListType } from '../../types';
+import type { ActiveDownloads, MediaViewerMedia, MediaViewerOrigin, MessageListType } from '../../types';
 import type { IconName } from '../../types/icons';
 import type { MenuItemProps } from '../ui/MenuItem';
-import type { MediaViewerItem, ViewableMedia } from './helpers/getViewableMedia';
+import type { MediaViewerItem } from './helpers/getViewableMedia';
 
 import {
   canEditMediaInEditor,
@@ -18,6 +18,7 @@ import {
 import {
   selectActiveDownloads,
   selectAllowedMessageActionsSlow, selectCanForwardMessage,
+  selectCanPostInMessageList,
   selectChatFullInfo, selectCurrentChat,
   selectCurrentMessageList,
   selectIsChatProtected,
@@ -27,9 +28,11 @@ import {
 } from '../../global/selectors';
 import { isUserId } from '../../util/entities/ids';
 import selectViewableMedia from './helpers/getViewableMedia';
+import { getMediaViewerMedia } from './helpers/ghostAnimation';
 
 import useAppLayout from '../../hooks/useAppLayout';
 import useFlag from '../../hooks/useFlag';
+import useKeyboardShortcutHint from '../../hooks/useKeyboardShortcutHint';
 import useLang from '../../hooks/useLang';
 import useLastCallback from '../../hooks/useLastCallback';
 import useMediaWithLoadProgress from '../../hooks/useMediaWithLoadProgress';
@@ -67,13 +70,14 @@ type StateProps = {
   canDelete?: boolean;
   canForward?: boolean;
   canReportMessage?: boolean;
+  canPost?: boolean;
   chat?: ApiChat;
   chatFullInfo?: ApiChatFullInfo;
   canUpdate?: boolean;
   withAnimation?: boolean;
   messageListType?: MessageListType;
   origin?: MediaViewerOrigin;
-  viewableMedia?: ViewableMedia;
+  media?: MediaViewerMedia;
 };
 
 const MediaViewerActions = ({
@@ -88,12 +92,13 @@ const MediaViewerActions = ({
   canReportMessage,
   canDelete,
   canForward,
+  canPost,
   canUpdate,
   withAnimation,
   messageListType,
   activeDownloads,
   origin,
-  viewableMedia,
+  media,
   onReportAvatar: onReport,
   onCloseMediaViewer,
   onBeforeDelete,
@@ -113,6 +118,7 @@ const MediaViewerActions = ({
   } = getActions();
 
   const lang = useLang();
+  const closeLabel = useKeyboardShortcutHint(lang('Close'), 'closeMediaViewer');
   const [isDeleteModalOpen, openDeleteModal, closeDeleteModal] = useFlag(false);
   const [getZoomChange, setZoomChange] = useZoomChange();
   const { isMobile } = useAppLayout();
@@ -120,15 +126,14 @@ const MediaViewerActions = ({
   const isMessage = item?.type === 'message';
   const message = item?.type === 'message' ? item.message : undefined;
 
-  const { canSendPhotos } = getAllowedAttachmentOptions(chat, chatFullInfo);
+  const { canSendPhotos, canSendVideos } = getAllowedAttachmentOptions(chat, chatFullInfo);
   const canEditViewedMedia = Boolean(
-    message && !message.isEphemeral && !isMobile && !isProtected && !isChatProtected
-    && message.chatId === chat?.id
-    && canSendPhotos
+    message && !message.isEphemeral && !message.isScheduled && !isMobile && !isProtected && !isChatProtected
+    && message.chatId === chat?.id && canPost
+    && (message.content.video ? canSendVideos : canSendPhotos)
     && canEditMediaInEditor(message),
   );
 
-  const { media } = viewableMedia || {};
   const fileName = media && getMediaFilename(media);
   const isDownloading = media && getIsDownloading(activeDownloads, media);
 
@@ -162,7 +167,12 @@ const MediaViewerActions = ({
 
   const handleEditClick = useLastCallback(() => {
     if (!message) return;
-    requestMessageMediaEditor({ chatId: message.chatId, messageId: message.id });
+    const mediaEl = getMediaViewerMedia();
+    requestMessageMediaEditor({
+      chatId: message.chatId,
+      messageId: message.id,
+      videoTime: mediaEl instanceof HTMLVideoElement ? mediaEl.currentTime : undefined,
+    });
     if (!withAnimation) {
       closeMediaViewer();
       return;
@@ -461,9 +471,10 @@ const MediaViewerActions = ({
         round
         size="smaller"
         color="translucent-white"
-        ariaLabel={lang('Close')}
+        ariaLabel={closeLabel}
         onClick={onCloseMediaViewer}
         iconName="close"
+        testId="media-viewer-close"
       />
       {canDelete && renderDeleteModal()}
     </div>
@@ -497,7 +508,10 @@ export default memo(withGlobal<OwnProps>(
     const canForward = message && selectCanForwardMessage(global, message);
     const canUpdate = canUpdateMedia && Boolean(avatarPhoto) && !isCurrentAvatar;
     const messageListType = currentMessageList?.type;
-    const viewableMedia = selectViewableMedia(global, origin, item);
+    const canPost = Boolean(currentMessageList && selectCanPostInMessageList(
+      global, currentMessageList.chatId, currentMessageList.threadId, currentMessageList.type,
+    ));
+    const media = selectViewableMedia(global, item)?.media;
     const withAnimation = selectPerformanceSettingsValue(global, 'mediaViewerAnimations');
 
     return {
@@ -509,11 +523,12 @@ export default memo(withGlobal<OwnProps>(
       canDelete,
       canForward,
       canReportMessage: Boolean(message?.isEphemeral && !message.isOutgoing),
+      canPost,
       canUpdate,
       withAnimation,
       messageListType,
       origin,
-      viewableMedia,
+      media,
     };
   },
 )(MediaViewerActions));

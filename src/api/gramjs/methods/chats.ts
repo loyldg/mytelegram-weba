@@ -3,6 +3,8 @@ import { PasswordFreshError, RPCError, SessionFreshError } from '../../../lib/gr
 
 import type { ChatListType, ThreadReadState } from '../../../types';
 import {
+  type ApiAiComposeStyle,
+  type ApiAvatarUpload,
   type ApiChat,
   type ApiChatAdminRights,
   type ApiChatBannedRights,
@@ -55,7 +57,9 @@ import {
   getPeerKey,
 } from '../apiBuilders/chats';
 import { buildApiPhoto } from '../apiBuilders/common';
-import { buildApiMessage, buildMessageDraft } from '../apiBuilders/messages';
+import { buildApiShareTheme } from '../apiBuilders/gifts';
+import { buildApiAiComposeStyle, buildApiMessage, buildMessageDraft } from '../apiBuilders/messages';
+import { buildApiWallpaper } from '../apiBuilders/misc';
 import {
   buildApiBotVerification,
   buildApiPeerId,
@@ -92,10 +96,11 @@ import {
 } from '../helpers/misc';
 import { scheduleMutedChatUpdate } from '../scheduleUnmute';
 import { sendApiUpdate } from '../updates/apiUpdateEmitter';
+import { sendDialogUpdates } from '../updates/dialogUpdates';
+import { checkCommonBoxPts, updateChannelState } from '../updates/updateManager';
 import {
-  applyState, updateChannelState,
-} from '../updates/updateManager';
-import { dispatchErrorUpdate, handleGramJsUpdate, invokeRequest, uploadFile } from './client';
+  dispatchErrorUpdate, handleGramJsUpdate, invokeRequest, uploadAvatar,
+} from './client';
 import { getPassword } from './twoFaSettings';
 
 type FullChatData = {
@@ -113,6 +118,7 @@ type ChatListData = {
   users: ApiUser[];
   userStatusesById: Record<string, ApiUserStatus>;
   draftsById: Record<string, ApiDraft>;
+  aiStylesById: Record<string, ApiAiComposeStyle>;
   threadReadStatesById?: Record<string, ThreadReadState>;
   threadInfos: ApiThreadInfo[];
   orderedPinnedIds: string[] | undefined;
@@ -124,6 +130,7 @@ type ChatListData = {
   nextOffsetPeerId?: string;
   nextOffsetDate?: number;
   isFullyLoaded?: true;
+  isLastPage?: boolean;
 };
 
 export async function fetchChats({
@@ -175,6 +182,7 @@ export async function fetchChats({
 
   const chats: ApiChat[] = [];
   const draftsById: Record<string, ApiDraft> = {};
+  const aiStylesById: Record<string, ApiAiComposeStyle> = {};
   const notifyExceptionById: Record<string, ApiPeerNotifySettings> = {};
   const threadReadStatesById: Record<string, ThreadReadState> = {};
   const threadInfos: ApiThreadInfo[] = [];
@@ -264,6 +272,11 @@ export async function fetchChats({
       if (draft) {
         draftsById[chat.id] = draft;
       }
+
+      const aiStyle = buildApiAiComposeStyle(dialog.draft);
+      if (aiStyle) {
+        aiStylesById[chat.id] = aiStyle;
+      }
     }
 
     const readState = buildThreadReadState(dialog);
@@ -300,7 +313,8 @@ export async function fetchChats({
     users,
     userStatusesById,
     draftsById,
-    orderedPinnedIds: withPinned ? orderedPinnedIds : undefined,
+    aiStylesById,
+    orderedPinnedIds: resultPinned ? orderedPinnedIds : undefined,
     totalChatCount,
     lastMessageByChatId,
     messages,
@@ -309,6 +323,7 @@ export async function fetchChats({
     nextOffsetPeerId,
     nextOffsetDate,
     isFullyLoaded: nextOffsetDate === undefined ? true : undefined,
+    isLastPage: !result.dialogs.length || chatIds.length === totalChatCount,
     threadReadStatesById,
     threadInfos,
   };
@@ -415,15 +430,17 @@ export async function fetchSavedChats({
     chats,
     users,
     userStatusesById,
-    orderedPinnedIds: withPinned ? orderedPinnedIds : undefined,
+    orderedPinnedIds: hasPinned ? orderedPinnedIds : undefined,
     totalChatCount,
     lastMessageByChatId,
     messages,
     draftsById: {},
+    aiStylesById: {},
     notifyExceptionById: {},
     nextOffsetId,
     nextOffsetPeerId,
     nextOffsetDate,
+    isLastPage: !result.dialogs.length || chatIds.length === totalChatCount,
     threadInfos,
   };
 }
@@ -533,9 +550,7 @@ export async function fetchChat({
     return undefined;
   }
 
-  if (shouldRequestUpdate) {
-    await requestChatUpdate({ chat });
-  }
+  const peerDialog = shouldRequestUpdate ? await requestChatUpdate({ chat }) : undefined;
 
   sendApiUpdate({
     '@type': 'updateChat',
@@ -543,7 +558,7 @@ export async function fetchChat({
     chat,
   });
 
-  return { chatId: chat.id };
+  return { chatId: chat.id, peerDialog };
 }
 
 export async function requestChatUpdate({
@@ -582,48 +597,27 @@ export async function requestChatUpdate({
     ? lastLocalMessage
     : lastRemoteMessage;
 
-  const chatUpdate = buildApiChatFromDialog(dialog, peerEntity);
-
   const isChannel = getEntityTypeById(chat.id) === 'channel';
   if (dialog.pts && isChannel) {
     updateChannelState(chat.id, dialog.pts);
   }
 
-  const readState = buildThreadReadState(dialog);
-  const threadInfo = buildApiThreadInfoFromDialog(chat.id, dialog);
-  sendApiUpdate({
-    '@type': 'updateThreadReadState',
-    chatId: id,
-    threadId: MAIN_THREAD_ID,
-    readState,
-  });
-
-  sendApiUpdate({
-    '@type': 'updateThreadInfo',
-    threadInfo,
-  });
-
   sendApiUpdate({
     '@type': 'updateChat',
     id,
-    chat: chatUpdate,
+    chat: buildApiChatFromDialog(dialog, peerEntity),
   });
+  sendDialogUpdates(dialog, noLastMessage ? undefined : lastMessage);
 
-  if (!noLastMessage && lastMessage) {
-    sendApiUpdate({
-      '@type': 'updateChatLastMessage',
-      id,
-      lastMessage,
-    });
-  }
-
-  applyState(result.state);
+  checkCommonBoxPts(result.state.pts);
 
   const notifySettings = buildApiPeerNotifySettings(dialog.notifySettings);
 
   if (notifySettings.mutedUntil) {
-    scheduleMutedChatUpdate(chatUpdate.id, notifySettings.mutedUntil, sendApiUpdate);
+    scheduleMutedChatUpdate(id, notifySettings.mutedUntil, sendApiUpdate);
   }
+
+  return { aiStyle: buildApiAiComposeStyle(dialog.draft) };
 }
 
 export function saveDraft({
@@ -671,6 +665,7 @@ async function getFullChatInfo(chatId: string): Promise<FullChatData | undefined
     reactionsLimit,
     hasScheduled,
     ttlPeriod,
+    themeEmoticon,
   } = result.fullChat;
 
   if (chatPhoto) {
@@ -692,9 +687,11 @@ async function getFullChatInfo(chatId: string): Promise<FullChatData | undefined
       about,
       ttlPeriod,
       members,
+      peerTheme: themeEmoticon ? { type: 'emoticon', emoticon: themeEmoticon } : undefined,
       adminMembersById: adminMembers ? buildCollectionByKey(adminMembers, 'userId') : undefined,
       canViewMembers: true,
       botCommands,
+      botIds: botInfo?.map((info) => buildApiPeerId(info.userId!, 'user')),
       inviteLink,
       groupCallId: groupCall?.id.toString(),
       enabledReactions: buildApiChatReactions(availableReactions),
@@ -774,6 +771,9 @@ async function getFullChannelInfo(
     mainTab,
     guardBotId,
     ttlPeriod,
+    themeEmoticon,
+    wallpaper,
+    shareTheme,
   } = result.fullChat;
 
   if (chatPhoto) {
@@ -835,6 +835,8 @@ async function getFullChannelInfo(
       about,
       ttlPeriod,
       onlineCount,
+      peerTheme: themeEmoticon ? { type: 'emoticon', emoticon: themeEmoticon } : undefined,
+      wallpaper: wallpaper && buildApiWallpaper(wallpaper),
       inviteLink,
       slowMode: slowmodeSeconds ? {
         seconds: slowmodeSeconds,
@@ -855,6 +857,7 @@ async function getFullChannelInfo(
       groupCallId: groupCall ? String(groupCall.id) : undefined,
       linkedChatId: linkedChatId ? buildApiPeerId(linkedChatId, 'channel') : undefined,
       botCommands,
+      botIds: botInfo?.map((info) => buildApiPeerId(info.userId!, 'user')),
       enabledReactions: buildApiChatReactions(availableReactions),
       reactionsLimit,
       sendAsId: defaultSendAs ? getApiChatIdFromMtpPeer(defaultSendAs) : undefined,
@@ -876,6 +879,7 @@ async function getFullChannelInfo(
       arePaidMessagesAvailable: paidMessagesAvailable,
       mainTab: mainTab && buildApiProfileTab(mainTab),
       guardBotId: guardBotId ? buildApiPeerId(guardBotId, 'user') : undefined,
+      shareTheme: shareTheme && buildApiShareTheme(shareTheme),
     },
     chats,
     userStatusesById: statusesById,
@@ -1171,17 +1175,14 @@ export async function createGroupChat({
 }
 
 export async function editChatPhoto({
-  chatId, accessHash, photo,
+  chat, photo,
 }: {
-  chatId: string; accessHash?: string; photo?: File | ApiPhoto;
+  chat: ApiChat; photo?: ApiAvatarUpload | ApiPhoto;
 }) {
-  const chatType = getEntityTypeById(chatId);
+  const chatType = getEntityTypeById(chat.id);
   let inputPhoto: GramJs.TypeInputChatPhoto;
-  if (photo instanceof File) {
-    const uploadedPhoto = await uploadFile(photo);
-    inputPhoto = new GramJs.InputChatUploadedPhoto({
-      file: uploadedPhoto,
-    });
+  if (photo && !('mediaType' in photo)) {
+    inputPhoto = new GramJs.InputChatUploadedPhoto(await uploadAvatar(photo));
   } else if (photo) {
     const photoId = buildInputPhoto(photo);
     if (!photoId) return false;
@@ -1194,11 +1195,11 @@ export async function editChatPhoto({
   return invokeRequest(
     chatType === 'channel'
       ? new GramJs.channels.EditPhoto({
-        channel: buildInputChannel(chatId, accessHash),
+        channel: buildInputChannel(chat.id, chat.accessHash),
         photo: inputPhoto,
       })
       : new GramJs.messages.EditChatPhoto({
-        chatId: buildInputChat(chatId),
+        chatId: buildInputChat(chat.id),
         photo: inputPhoto,
       }),
     {
@@ -1580,18 +1581,21 @@ type ChannelMembersFilter =
   'kicked'
   | 'admin'
   | 'recent'
-  | 'search';
+  | 'search'
+  | 'mentions';
 
 export async function fetchMembers({
   chat,
   memberFilter = 'recent',
   offset,
   query = DEFAULT_PRIMITIVES.STRING,
+  topMsgId,
 }: {
   chat: ApiChat;
   memberFilter?: ChannelMembersFilter;
   offset?: number;
   query?: string;
+  topMsgId?: number;
 }) {
   let filter: GramJs.TypeChannelParticipantsFilter;
 
@@ -1604,6 +1608,9 @@ export async function fetchMembers({
       break;
     case 'search':
       filter = new GramJs.ChannelParticipantsSearch({ q: query });
+      break;
+    case 'mentions':
+      filter = new GramJs.ChannelParticipantsMentions({ q: query, topMsgId });
       break;
     default:
       filter = new GramJs.ChannelParticipantsRecent();
@@ -1994,6 +2001,7 @@ export function toggleForum({
     channel: buildInputChannel(id, accessHash),
     enabled: isEnabled,
     tabs: Boolean(chat.withForumTabs),
+    sidebar: Boolean(chat.withForumSidebar),
   }), {
     shouldReturnTrue: true,
     shouldThrow: true,

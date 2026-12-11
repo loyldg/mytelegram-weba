@@ -1,21 +1,23 @@
 import type {
   ApiInputInvoice, ApiInputInvoicePremiumGiftStars, ApiInputInvoiceStarGift,
   ApiInputInvoiceStarGiftAuctionBid, ApiInputInvoiceStarGiftResale,
-  ApiRequestInputInvoice, ApiTypeCurrencyAmount,
+  ApiPaymentStatus, ApiRequestInputInvoice, ApiTypeCurrencyAmount,
 } from '../../../api/types';
 import type { ApiCredentials } from '../../../components/payment/PaymentModal';
 import type { RegularLangFnParameters } from '../../../util/localization';
+import type { RequiredGlobalActions } from '../../index';
 import type {
-  ActionReturnType, GlobalState, TabArgs,
+  ActionReturnType, GlobalState, TabArgs, TabState,
 } from '../../types';
 import { PaymentStep } from '../../../types';
 
-import { TON_CURRENCY_CODE, USD_CURRENCY_CODE } from '../../../config';
+import { GIFT_PASSWORD_ERRORS, TON_CURRENCY_CODE, USD_CURRENCY_CODE } from '../../../config';
 import { getCurrentTabId } from '../../../util/establishMultitabRole';
 import { getStripeError } from '../../../util/payments/stripe';
 import { getServerTime } from '../../../util/serverTime';
 import { extractCurrentThemeParams } from '../../../util/themeStyle';
 import { callApi } from '../../../api/gramjs';
+import { getStickerFromGift } from '../../../components/common/helpers/gifts';
 import { isChatChannel, isChatSuperGroup } from '../../helpers';
 import {
   areCurrencyAmountsEqual,
@@ -97,11 +99,33 @@ addActionHandler('validateRequestedInfo', (global, actions, payload): ActionRetu
   validateRequestedInfo(global, requestInputInvoice, requestInfo, saveInfo, tabId);
 });
 
-addActionHandler('openInvoice', async (global, actions, payload): Promise<void> => {
-  const { tabId = getCurrentTabId(), ...inputInvoice } = payload;
+export function notifyWebAppInvoiceClosed(
+  actions: RequiredGlobalActions,
+  invoiceState: { inputInvoice?: ApiInputInvoice; webAppKey?: string },
+  status: ApiPaymentStatus,
+  tabId: number,
+) {
+  const { inputInvoice, webAppKey } = invoiceState;
+  if (!webAppKey || inputInvoice?.type !== 'slug') return;
 
+  actions.sendWebAppEvent({
+    webAppKey,
+    event: { eventType: 'invoice_closed', eventData: { slug: inputInvoice.slug, status } },
+    tabId,
+  });
+}
+
+function getStarsPaymentFormId(starsPayment?: TabState['starsPayment']) {
+  return starsPayment?.form?.formId || starsPayment?.subscriptionInfo?.subscriptionFormId;
+}
+
+addActionHandler('openInvoice', async (global, actions, payload): Promise<void> => {
+  const { tabId = getCurrentTabId(), webAppKey, ...inputInvoice } = payload;
+
+  const { isPaymentFormLoading, payment, starsPayment } = selectTabState(global, tabId);
   const requestInputInvoice = getRequestInputInvoice(global, inputInvoice);
-  if (!requestInputInvoice) {
+  if (!requestInputInvoice || isPaymentFormLoading || payment.isPaymentModalOpen || starsPayment.inputInvoice) {
+    notifyWebAppInvoiceClosed(actions, { inputInvoice, webAppKey }, 'cancelled', tabId);
     return;
   }
 
@@ -111,11 +135,7 @@ addActionHandler('openInvoice', async (global, actions, payload): Promise<void> 
   setGlobal(global);
 
   const theme = extractCurrentThemeParams();
-  const form = await callApi('getPaymentForm', requestInputInvoice, theme);
-
-  if (!form) {
-    return;
-  }
+  const form = await callApi('getPaymentForm', requestInputInvoice, theme).catch(() => undefined);
 
   global = getGlobal();
 
@@ -123,8 +143,10 @@ addActionHandler('openInvoice', async (global, actions, payload): Promise<void> 
     isPaymentFormLoading: false,
   }, tabId);
 
-  if ('error' in form) {
+  if (!form || 'error' in form) {
     setGlobal(global);
+    notifyWebAppInvoiceClosed(actions, { inputInvoice, webAppKey }, 'failed', tabId);
+    if (!form) return;
 
     handlePaymentFormError(form.error, tabId);
     return;
@@ -132,7 +154,8 @@ addActionHandler('openInvoice', async (global, actions, payload): Promise<void> 
 
   if (form.type === 'regular') {
     global = updatePayment(global, {
-      inputInvoice: payload,
+      inputInvoice,
+      webAppKey,
       form,
       isPaymentModalOpen: true,
       isExtendedMedia: (payload as any).isExtendedMedia,
@@ -146,6 +169,7 @@ addActionHandler('openInvoice', async (global, actions, payload): Promise<void> 
     global = updateTabState(global, {
       starsPayment: {
         inputInvoice,
+        webAppKey,
         form,
         status: 'pending',
       },
@@ -271,14 +295,14 @@ addActionHandler('sendCredentialsInfo', (global, actions, payload): ActionReturn
 
 addActionHandler('sendPaymentForm', async (global, actions, payload): Promise<void> => {
   const {
-    shippingOptionId, saveCredentials, savedCredentialId, tipAmount,
+    formId: shownFormId, shippingOptionId, saveCredentials, savedCredentialId, tipAmount,
     tabId = getCurrentTabId(),
   } = payload;
   const requestInfoId = selectPaymentRequestId(global, tabId);
   const paymentState = selectTabState(global, tabId).payment;
   const { form, temporaryPassword, inputInvoice } = paymentState;
 
-  if (!inputInvoice || !form) {
+  if (!inputInvoice || !form || form.formId !== shownFormId) {
     return;
   }
 
@@ -337,39 +361,40 @@ addActionHandler('sendPaymentForm', async (global, actions, payload): Promise<vo
 });
 
 addActionHandler('sendStarPaymentForm', async (global, actions, payload): Promise<void> => {
-  const { directInfo, tabId = getCurrentTabId() } = payload;
+  const { directInfo, formId: shownFormId, tabId = getCurrentTabId() } = payload;
   const starPayment = selectStarsPayment(global, tabId);
-  const inputInvoice = starPayment?.inputInvoice || directInfo?.inputInvoice;
-  if (!inputInvoice) return;
+  const { inputInvoice, formId } = directInfo || {
+    inputInvoice: starPayment.inputInvoice,
+    formId: getStarsPaymentFormId(starPayment),
+  };
+  if (!inputInvoice || !formId || (!directInfo && formId !== shownFormId)) return;
 
   const requestInputInvoice = getRequestInputInvoice(global, inputInvoice);
   if (!requestInputInvoice) {
     return;
   }
 
-  const formId = (starPayment.form?.formId || starPayment.subscriptionInfo?.subscriptionFormId || directInfo?.formId)!;
-
-  global = updateStarsPayment(global, { status: 'pending' }, tabId);
-  setGlobal(global);
+  if (!directInfo) {
+    global = updateStarsPayment(global, { status: 'pending' }, tabId);
+    setGlobal(global);
+  }
 
   const result = await callApi('sendStarPaymentForm', {
     inputInvoice: requestInputInvoice,
     formId,
   });
 
-  if (!result) {
-    global = getGlobal();
-    global = updateStarsPayment(global, { status: 'failed' }, tabId);
+  global = getGlobal();
+  if (getStarsPaymentFormId(selectStarsPayment(global, tabId)) === formId) {
+    global = updateStarsPayment(global, { status: result ? 'paid' : 'failed' }, tabId);
     setGlobal(global);
     actions.closeStarsPaymentModal({ tabId });
+  }
+
+  if (!result) {
     actions.closeGiftModal({ tabId });
     return;
   }
-
-  global = getGlobal();
-  global = updateStarsPayment(global, { status: 'paid' }, tabId);
-  setGlobal(global);
-  actions.closeStarsPaymentModal({ tabId });
 
   if ('channelId' in result) {
     actions.openChat({ id: result.channelId, tabId });
@@ -1229,16 +1254,14 @@ async function payInputStarInvoice<T extends GlobalState>(
   const theme = extractCurrentThemeParams();
   const form = await callApi('getPaymentForm', requestInputInvoice, theme);
 
-  if (!form) {
-    return;
-  }
-
   global = getGlobal();
 
   global = updateTabState(global, {
     isPaymentFormLoading: false,
   }, tabId);
   setGlobal(global);
+
+  if (!form) return;
 
   if ('error' in form) {
     handlePaymentFormError(form.error, tabId);
@@ -1355,6 +1378,90 @@ addActionHandler('processStarGiftWithdrawal', async (global, actions, payload): 
 
   actions.openUrl({ url: result.url, tabId });
   actions.closeGiftWithdrawModal({ tabId });
+});
+
+addActionHandler('moveGiftToWallet', async (global, actions, payload): Promise<void> => {
+  const {
+    shouldKeepOnProfile, password, tabId = getCurrentTabId(),
+  } = payload;
+
+  let modal = selectTabState(global, tabId).giftMoveToWalletModal;
+  const savedGift = modal?.gift;
+  const inputGift = savedGift?.inputGift && getRequestInputSavedStarGift(global, savedGift.inputGift);
+  if (!modal || !savedGift || !inputGift) return;
+
+  global = updateTabState(global, {
+    giftMoveToWalletModal: {
+      ...modal,
+      isLoading: true,
+      errorKey: undefined,
+      passwordErrorKey: undefined,
+    },
+  }, tabId);
+  setGlobal(global);
+
+  const result = await callApi('withdrawStarGift', { inputGift, shouldKeepOnProfile, password });
+
+  global = getGlobal();
+
+  // The dialog may have been closed, and opened for another gift, during the request
+  modal = selectTabState(global, tabId).giftMoveToWalletModal;
+  const isOwnModal = modal?.gift === savedGift;
+
+  // The gift has left even if its dialog is gone, so the gift list and the notification follow it anyway
+  if (result === true) {
+    if (isOwnModal) {
+      actions.closeGiftMoveToWalletModal({ tabId });
+      actions.closeGiftInfoModal({ tabId });
+    }
+
+    actions.reloadPeerSavedGifts({
+      peerId: inputGift.type === 'chat' ? inputGift.chat.id : global.currentUserId!,
+    });
+    actions.showNotification({
+      message: { key: 'GiftMoveToWalletDone' },
+      customEmojiIconId: getStickerFromGift(savedGift.gift)?.id,
+      actionText: { key: 'ViewAction' },
+      action: {
+        action: 'openWalletModal',
+        payload: { shouldOpenCollectibles: true, tabId },
+      },
+      tabId,
+    });
+    return;
+  }
+
+  if (!modal || !isOwnModal) return;
+
+  if (result && 'isPasswordRequired' in result) {
+    global = updateTabState(global, {
+      giftMoveToWalletModal: {
+        ...modal,
+        isPasswordStep: true,
+        isLoading: false,
+      },
+    }, tabId);
+    setGlobal(global);
+    return;
+  }
+
+  // A `false` answer refuses the move without a reason
+  const error = result || undefined;
+  // Like the native apps, a server error without wording of its own is reported generically
+  const errorKey: RegularLangFnParameters = error && error.messageKey.key !== 'ErrorUnexpectedMessage'
+    ? error.messageKey
+    : { key: 'GiftMoveError' };
+  const isPasswordError = Boolean(error?.errorMessage && GIFT_PASSWORD_ERRORS.has(error.errorMessage));
+
+  global = updateTabState(global, {
+    giftMoveToWalletModal: {
+      ...modal,
+      isLoading: false,
+      errorKey: isPasswordError ? undefined : errorKey,
+      passwordErrorKey: isPasswordError ? errorKey : undefined,
+    },
+  }, tabId);
+  setGlobal(global);
 });
 
 function handlePaymentFormError(error: string, tabId: number) {

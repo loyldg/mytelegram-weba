@@ -1,5 +1,6 @@
 import type { ApiSavedGifts } from '../../../api/types';
-import type { ActionReturnType } from '../../types';
+import type { RequiredGlobalActions } from '../../index';
+import type { ActionReturnType, GlobalState, PaidMessageAction } from '../../types';
 
 import { DEFAULT_GIFT_PROFILE_FILTER_OPTIONS } from '../../../config';
 import { getCurrentTabId } from '../../../util/establishMultitabRole';
@@ -7,10 +8,12 @@ import { addActionHandler, setGlobal } from '../../index';
 import {
   clearPayment,
   updatePayment,
-  updateStarsPayment,
 } from '../../reducers';
 import { updateTabState } from '../../reducers/tabs';
 import { selectActiveGiftsCollectionId, selectTabState } from '../../selectors';
+import { notifyWebAppInvoiceClosed } from '../api/payments';
+
+const pendingPaidMessageActions = new Map<number, PaidMessageAction>();
 
 addActionHandler('closePaymentModal', (global, actions, payload): ActionReturnType => {
   const { tabId = getCurrentTabId() } = payload || {};
@@ -18,6 +21,7 @@ addActionHandler('closePaymentModal', (global, actions, payload): ActionReturnTy
   const status = payment.status || 'cancelled';
   const starsBalanceModal = selectTabState(global, tabId).starsBalanceModal;
 
+  notifyWebAppInvoiceClosed(actions, payment, status, tabId);
   actions.processOriginStarsPayment({
     originData: starsBalanceModal,
     status,
@@ -29,14 +33,6 @@ addActionHandler('closePaymentModal', (global, actions, payload): ActionReturnTy
     status,
   }, tabId);
 
-  return global;
-});
-
-addActionHandler('resetPaymentStatus', (global, actions, payload): ActionReturnType => {
-  const { tabId = getCurrentTabId() } = payload || {};
-
-  global = updatePayment(global, { status: undefined }, tabId);
-  global = updateStarsPayment(global, { status: undefined }, tabId);
   return global;
 });
 
@@ -162,6 +158,64 @@ addActionHandler('closePaymentMessageConfirmDialogOpen', (global, actions, paylo
     paymentMessageConfirmDialogKey: undefined,
   }, tabId);
 });
+
+addActionHandler('requestPaidMessageConfirmation', (global, actions, payload): ActionReturnType => {
+  const { onConfirm, tabId = getCurrentTabId(), ...modal } = payload;
+
+  pendingPaidMessageActions.set(tabId, onConfirm);
+  global = updateTabState(global, {
+    paidMessageConfirmModal: modal,
+  }, tabId);
+
+  const totalStars = modal.messagePriceInStars * modal.messagesCount;
+  if (!global.settings.byKey.shouldPaidMessageAutoApprove || totalStars > (global.stars?.balance?.amount || 0)) {
+    return global;
+  }
+
+  return sendPendingPaidMessage(global, actions, tabId);
+});
+
+addActionHandler('sendConfirmedPaidMessage', (global, actions, payload): ActionReturnType => {
+  const { tabId = getCurrentTabId() } = payload || {};
+
+  return sendPendingPaidMessage(global, actions, tabId);
+});
+
+addActionHandler('closePaidMessageConfirmModal', (global, actions, payload): ActionReturnType => {
+  const { tabId = getCurrentTabId() } = payload || {};
+
+  pendingPaidMessageActions.delete(tabId);
+
+  return updateTabState(global, {
+    paidMessageConfirmModal: undefined,
+  }, tabId);
+});
+
+function sendPendingPaidMessage<T extends GlobalState>(global: T, actions: RequiredGlobalActions, tabId: number) {
+  const modal = selectTabState(global, tabId).paidMessageConfirmModal;
+  const onConfirm = pendingPaidMessageActions.get(tabId);
+
+  if (modal && onConfirm) {
+    const confirmedStars = modal.messagePriceInStars;
+    switch (onConfirm.action) {
+      case 'sendMessage':
+        actions.sendMessage({ ...onConfirm.payload, confirmedStars, tabId });
+        break;
+      case 'sendInlineBotResult':
+        actions.sendInlineBotResult({ ...onConfirm.payload, confirmedStars, tabId });
+        break;
+      case 'forwardAudio':
+        actions.forwardAudio({ ...onConfirm.payload, confirmedStars, tabId });
+        break;
+    }
+  }
+
+  pendingPaidMessageActions.delete(tabId);
+
+  return updateTabState(global, {
+    paidMessageConfirmModal: undefined,
+  }, tabId);
+}
 
 addActionHandler('openPriceConfirmModal', (global, actions, payload): ActionReturnType => {
   const {

@@ -24,9 +24,10 @@ export default function useOffscreenCanvasBlur(
       return;
     }
 
+    // The worker sizes the canvas, so transfers in one mutation pass do not force a style recalc each
     requestMutation(() => {
-      canvas.width = image.width;
-      canvas.height = image.height;
+      // The browser mirrors the offscreen canvas size into the attributes of this element
+      canvas.dataset.stricterdomIgnore = '';
 
       offscreenRef.current = canvas.transferControlToOffscreen();
 

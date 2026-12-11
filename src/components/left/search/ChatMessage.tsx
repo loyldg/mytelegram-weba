@@ -1,4 +1,4 @@
-import { memo } from '../../../lib/teact/teact';
+import { memo, useRef } from '../../../lib/teact/teact';
 import { getActions, withGlobal } from '../../../global';
 
 import type {
@@ -8,13 +8,8 @@ import type {
 } from '../../../api/types';
 import type { ThreadId } from '../../../types';
 
-import {
-  getMessageIsSpoiler,
-  getMessageRoundVideo,
-  getMessageSticker,
-  getMessageVideo,
-} from '../../../global/helpers';
 import { getMessageSenderName, isApiPeerUser } from '../../../global/helpers/peers';
+import { isMessageInForumTopic } from '../../../global/helpers/replies';
 import {
   selectChat,
   selectPeer,
@@ -22,24 +17,19 @@ import {
   selectTopic,
 } from '../../../global/selectors';
 import { selectThreadIdFromMessage } from '../../../global/selectors/threads';
-import buildClassName from '../../../util/buildClassName';
-import { type LangFn } from '../../../util/localization';
 import { formatCompactTimestamp, secondsToDate } from '../../../util/localization/dateFormat';
 import { REM } from '../../common/helpers/mediaDimensions';
-import { renderMessageSummary } from '../../common/helpers/renderMessageText';
 import renderText from '../../common/helpers/renderText';
 
-import useMessageMediaHash from '../../../hooks/media/useMessageMediaHash';
-import useThumbnail from '../../../hooks/media/useThumbnail';
 import useAppLayout from '../../../hooks/useAppLayout';
 import useLang from '../../../hooks/useLang';
 import useLastCallback from '../../../hooks/useLastCallback';
-import useMedia from '../../../hooks/useMedia';
 import useSelectWithEnter from '../../../hooks/useSelectWithEnter';
+import useTextHighlight from '../../../hooks/useTextHighlight';
 
 import Avatar from '../../common/Avatar';
 import FullNameTitle from '../../common/FullNameTitle';
-import Icon from '../../common/icons/Icon';
+import MessagePreview from '../../common/MessagePreview';
 import TopicIcon from '../../common/TopicIcon';
 import Link from '../../ui/Link';
 import ListItem from '../../ui/ListItem';
@@ -74,11 +64,6 @@ const ChatMessage = ({
   const { focusMessage } = getActions();
 
   const { isMobile } = useAppLayout();
-  const thumbDataUri = useThumbnail(message);
-  const mediaThumbnail = !getMessageSticker(message) ? thumbDataUri : undefined;
-  const mediaHash = useMessageMediaHash(message, 'micro');
-  const mediaBlobUrl = useMedia(mediaHash);
-  const isRoundVideo = Boolean(getMessageRoundVideo(message));
 
   const handleClick = useLastCallback(() => {
     focusMessage({
@@ -89,6 +74,8 @@ const ChatMessage = ({
   const lang = useLang();
 
   const buttonRef = useSelectWithEnter(handleClick);
+  const textRef = useRef<HTMLDivElement>();
+  useTextHighlight(textRef, { search: peer ? searchQuery : undefined });
 
   if (!peer) {
     return undefined;
@@ -96,10 +83,13 @@ const ChatMessage = ({
 
   const user = isApiPeerUser(peer) ? peer : undefined;
   const senderName = topic && sender ? getMessageSenderName(lang, chatId, sender) : undefined;
+  // A file album would show a count instead of the file name that the search matched
+  const shouldShowAlbum = !message.content.document && !message.content.audio;
 
   return (
     <ListItem
       className="ChatMessage chat-item-clickable"
+      testId="search-message"
       ripple={!isMobile}
       onClick={handleClick}
       buttonRef={buttonRef}
@@ -139,9 +129,9 @@ const ChatMessage = ({
 
         </div>
         <div className="subtitle">
-          <div className="message" dir="auto">
-            {senderName && <span className="sender-name">{renderText(senderName)}</span>}
-            {renderSummary(lang, message, mediaBlobUrl || mediaThumbnail, searchQuery, isRoundVideo)}
+          <div className="message shared-canvas-container" dir="auto" ref={textRef}>
+            {senderName && <span className="sender-name" data-text-content="">{renderText(senderName)}</span>}
+            <MessagePreview message={message} thumbs="inline" withAlbum={shouldShowAlbum} />
           </div>
         </div>
       </div>
@@ -149,37 +139,13 @@ const ChatMessage = ({
   );
 };
 
-function renderSummary(
-  lang: LangFn, message: ApiMessage, blobUrl?: string, searchQuery?: string, isRoundVideo?: boolean,
-) {
-  if (!blobUrl) {
-    return renderMessageSummary(lang, message, undefined, searchQuery);
-  }
-
-  const isSpoiler = getMessageIsSpoiler(message);
-
-  return (
-    <span className="media-preview">
-      <img
-        src={blobUrl}
-        alt=""
-        className={
-          buildClassName('media-preview--image', isRoundVideo && 'round', isSpoiler && 'media-preview-spoiler')
-        }
-        draggable={false}
-      />
-      {getMessageVideo(message) && <Icon name="play" />}
-      {renderMessageSummary(lang, message, true, searchQuery)}
-    </span>
-  );
-}
-
 export default memo(withGlobal<OwnProps>(
   (global, { chatId, message, withTopic }): Complete<StateProps> => {
     const peer = selectPeer(global, chatId);
     const chat = selectChat(global, chatId);
 
-    const isForumTopicMode = Boolean(withTopic && chat?.isForum && !chat.isBotForum);
+    const isForumTopicMode = Boolean(withTopic && chat?.isForum
+      && (!chat.isBotForum || isMessageInForumTopic(message)));
     const threadId = isForumTopicMode ? selectThreadIdFromMessage(global, message) : undefined;
     const topic = threadId !== undefined ? selectTopic(global, chatId, threadId) : undefined;
     const sender = topic ? selectSender(global, message) : undefined;

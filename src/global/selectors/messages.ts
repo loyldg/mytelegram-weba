@@ -3,29 +3,33 @@ import type {
   ApiInputDraftReplyInfo,
   ApiInputMessageReplyInfo,
   ApiMessage,
-  ApiMessageEntityCustomEmoji,
   ApiMessageForwardInfo,
   ApiMessageOutgoingStatus,
+  ApiMessageReplyInfo,
   ApiPeer, ApiSponsoredMessage,
-  ApiStickerSetInfo,
   MediaContainer,
 } from '../../api/types';
+import type { ChatType } from '../../lib/widget-sandbox';
 import type {
   ChatTranslatedMessages,
   MessageListType,
   TextSummary,
   ThreadId,
+  TranslatedMessage,
   TranslationTone,
 } from '../../types';
 import type { IAllowedAttachmentOptions } from '../helpers';
 import type {
   GlobalState, TabArgs,
 } from '../types';
-import { ApiMessageEntityTypes, MAIN_THREAD_ID } from '../../api/types';
+import { MAIN_THREAD_ID } from '../../api/types';
 
 import {
   GENERAL_TOPIC_ID,
+  MAX_MEDIA_FILES_FOR_ALBUM,
+  MESSAGE_LIST_VIEWPORT_LIMIT,
   SERVICE_NOTIFICATIONS_USER_ID,
+  TMP_CHAT_ID,
 } from '../../config';
 import { IS_TRANSLATION_SUPPORTED } from '../../util/browser/windowEnvironment';
 import { isUserId } from '../../util/entities/ids';
@@ -33,7 +37,6 @@ import { getCurrentTabId } from '../../util/establishMultitabRole';
 import { getMessageKey, isLocalMessageId } from '../../util/keys/messageKey';
 import { getTranslationCacheKey, parseTranslationCacheKey } from '../../util/keys/translationKey';
 import { isIpRevealingMedia } from '../../util/media/ipRevealingMedia';
-import { MEMO_EMPTY_ARRAY } from '../../util/memo';
 import { getServerTime } from '../../util/serverTime';
 import { getDocumentExtension } from '../../components/common/helpers/documentInfo';
 import { API_GENERAL_ID_LIMIT } from '../../limits';
@@ -68,6 +71,7 @@ import {
   isMessageTranslatable,
   isOwnMessage,
   isServiceNotificationMessage,
+  isUserBot,
   isUserRightBanned,
   prepareMessageReplyInfo,
 } from '../helpers';
@@ -75,9 +79,11 @@ import {
   selectChat,
   selectChatFullInfo,
   selectChatLastMessageId,
+  selectIsChatBotNotStarted,
   selectIsChatRestricted,
   selectIsChatWithBot,
   selectIsChatWithSelf,
+  selectIsMonoforumAdmin,
   selectRequestedChatTranslationLanguage,
   selectRequestedChatTranslationTone,
 } from './chats';
@@ -85,9 +91,10 @@ import { selectCurrentLimit } from './limits';
 import { selectMessageDownloadableMedia } from './media';
 import { selectPeer, selectPeerPaidMessagesStars } from './peers';
 import { selectPeerStory } from './stories';
-import { selectCustomEmoji, selectIsStickerFavorite } from './symbols';
+import { selectIsStickerFavorite } from './symbols';
 import { selectTabState } from './tabs';
 import {
+  selectDraft,
   selectEditingId,
   selectEditingScheduledId,
   selectTabThreadParam,
@@ -99,7 +106,7 @@ import {
 } from './threads';
 import { selectTopic, selectTopicFromMessage } from './topics';
 import {
-  selectBot, selectIsUserChatProtected, selectUser, selectUserStatus,
+  selectBot, selectIsCurrentUserFrozen, selectIsUserChatProtected, selectUser, selectUserFullInfo, selectUserStatus,
 } from './users';
 
 export function selectCurrentMessageList<T extends GlobalState>(
@@ -142,6 +149,16 @@ export function selectCurrentChat<T extends GlobalState>(
 
 export function selectChatMessages<T extends GlobalState>(global: T, chatId: string) {
   return global.messages.byChatId[chatId]?.byId;
+}
+
+export function selectMessageWidgetStorage(global: GlobalState, chatId: string, messageId: number) {
+  return global.messageWidgetStorage[chatId]?.[messageId]?.storage;
+}
+
+// The stored record itself, with its `height` and `resizeAnchor`: no new object for a caller that runs on every render
+export function selectMessageWidgetHeight(global: GlobalState, chatId: string, messageId: number) {
+  const record = global.messageWidgetStorage[chatId]?.[messageId];
+  return record?.height ? record : undefined;
 }
 
 export function selectStoppableTypingDraftId<T extends GlobalState>(global: T, chatId: string, threadId: ThreadId) {
@@ -480,8 +497,26 @@ export function selectPollFromMessage<T extends GlobalState>(global: T, message:
   return selectPoll(global, message.content.pollId);
 }
 
+export function selectReplyOptionText(
+  global: GlobalState, media: MediaContainer, { todoItemId, pollOption, replyOptionText }: ApiMessageReplyInfo,
+) {
+  if (todoItemId !== undefined) {
+    return media.content.todo?.todo.items.find((item) => item.id === todoItemId)?.title;
+  }
+  if (pollOption !== undefined) {
+    const poll = selectPollFromMessage(global, media);
+    return poll?.summary.answers.find((answer) => answer.option === pollOption)?.text ?? replyOptionText;
+  }
+  return undefined;
+}
+
 export function selectWebPage<T extends GlobalState>(global: T, webPageId: string) {
   return global.messages.webPageById[webPageId];
+}
+
+export function selectWebPagePreview<T extends GlobalState>(global: T, chatId: string, threadId: ThreadId) {
+  const webPageId = selectThreadLocalStateParam(global, chatId, threadId, 'webPagePreviewId');
+  return webPageId ? selectWebPage(global, webPageId) : undefined;
 }
 
 export function selectWebPageFromMessage<T extends GlobalState>(global: T, message: MediaContainer) {
@@ -501,6 +536,8 @@ export function selectFullWebPageFromMessage<T extends GlobalState>(global: T, m
 }
 
 const MAX_MESSAGES_TO_DELETE_OWNER_TOPIC = 10;
+const MAX_ALBUM_ID_DISTANCE = MAX_MEDIA_FILES_FOR_ALBUM - 1;
+const ALBUMS_BY_CHAT_MESSAGES = new WeakMap<Record<number, ApiMessage>, Map<number, ApiMessage[]>>();
 export function selectCanDeleteOwnerTopic<T extends GlobalState>(global: T, chatId: string, topicId: number) {
   const topic = selectTopic(global, chatId, topicId);
   if (topic && !topic.isOwner) return false;
@@ -556,6 +593,44 @@ export function selectCanReplyToMessage<T extends GlobalState>(global: T, messag
   return !messageTopic || !messageTopic.isClosed || messageTopic.isOwner || getHasAdminRight(chat, 'manageTopics');
 }
 
+export function selectCanPostInMessageList<T extends GlobalState>(
+  global: T, chatId: string, threadId: ThreadId, messageListType: MessageListType,
+) {
+  if (chatId === TMP_CHAT_ID || messageListType === 'pinned'
+    || getIsSavedDialog(chatId, threadId, global.currentUserId)) return false;
+  if (selectIsChatBotNotStarted(global, chatId)) return false;
+  if (selectShouldBlockSendInMonoforum(global, chatId, threadId)) return false;
+
+  const userFullInfo = selectUserFullInfo(global, chatId);
+  if (userFullInfo?.isBlocked || userFullInfo?.isContactRequirePremium) return false;
+
+  const chat = selectChat(global, chatId);
+  if (selectIsCurrentUserFrozen(global) && (!chat || chatId !== global.botFreezeAppealId)) return false;
+  if (!chat) return true;
+
+  const threadInfo = selectThreadInfo(global, chatId, threadId);
+  const isMessageThread = Boolean(!threadInfo?.isCommentsInfo && threadInfo?.fromChannelId);
+  const topic = selectTopic(global, chatId, threadId);
+  if (!getCanPostInChat(chat, topic, isMessageThread, selectChatFullInfo(global, chatId))) return false;
+  if (chat.isNotJoined && (chat.isJoinToSend || chat.isJoinRequest || (chat.isForum && !chat.isMonoforum))) {
+    return false;
+  }
+
+  return !(chat.isForum && threadId === MAIN_THREAD_ID && !selectDraft(global, chatId, threadId)?.replyInfo
+    && selectTopic(global, chatId, GENERAL_TOPIC_ID)?.isClosed);
+}
+
+export function selectShouldBlockSendInMonoforum<T extends GlobalState>(
+  global: T, chatId: string, threadId: ThreadId,
+) {
+  return Boolean(
+    selectChat(global, chatId)?.isMonoforum
+    && !selectDraft(global, chatId, threadId)?.replyInfo
+    && selectIsMonoforumAdmin(global, chatId)
+    && !selectEditingId(global, chatId, threadId),
+  );
+}
+
 export function selectCanForwardMessage<T extends GlobalState>(global: T, message: ApiMessage) {
   if (message.anchorMsgId) return false;
 
@@ -583,6 +658,70 @@ export function selectCanForwardMessage<T extends GlobalState>(global: T, messag
   return canForward;
 }
 
+// https://github.com/telegramdesktop/tdesktop/blob/6627de646022af1394134974477109cd1439e1bb/Telegram/SourceFiles/data/data_peer_values.cpp#L367C2-L372C3
+function selectCanPinMessagesInChat<T extends GlobalState>(global: T, chat: ApiChat) {
+  if (isUserId(chat.id)) return true;
+
+  if (isChatChannel(chat)) {
+    return getHasAdminRight(chat, 'editMessages');
+  }
+
+  const hasPinMessageRight = getHasAdminRight(chat, 'pinMessages');
+  const isPinMessageRightBanned = isUserRightBanned(chat, 'pinMessages', selectChatFullInfo(global, chat.id));
+
+  if (isChatSuperGroup(chat)) {
+    const hasUsernameOrGeo = chat.hasUsername || chat.hasGeo;
+    return hasPinMessageRight || (!hasUsernameOrGeo && !isPinMessageRightBanned);
+  }
+
+  if (isChatBasicGroup(chat)) {
+    return !chat.isForbidden && !chat.isNotJoined
+      && (hasPinMessageRight || !isPinMessageRightBanned);
+  }
+
+  return hasPinMessageRight;
+}
+
+export function selectCanEditMessage<T extends GlobalState>(global: T, message: ApiMessage) {
+  const chat = selectChat(global, message.chatId);
+  if (!chat || selectIsChatRestricted(global, message.chatId)) {
+    return false;
+  }
+
+  const isChannel = isChatChannel(chat);
+  const { content } = message;
+
+  // https://github.com/telegramdesktop/tdesktop/blob/335095a332607c41a8d20b47e61f5bbd66366d4b/Telegram/SourceFiles/data/data_peer.cpp#L653
+  const canEditMessagesIndefinitely = (() => {
+    if (content.todo) return true;
+    if (isUserId(chat.id)) return selectIsChatWithSelf(global, message.chatId);
+    if (isChatBasicGroup(chat)) return false;
+    if (isChatSuperGroup(chat)) return selectCanPinMessagesInChat(global, chat);
+    if (isChannel) return getHasAdminRight(chat, 'editMessages');
+    return false;
+  })();
+
+  const isMessageEditable = (
+    (
+      canEditMessagesIndefinitely
+      || getServerTime() - message.date < (global.config?.editTimeLimit || Infinity)
+    ) && !(
+      content.sticker || content.contact || content.pollId || content.action
+      || (content.video?.isRound) || content.location || content.invoice || content.giveaway || content.giveawayResults
+      || isMessageDocumentSticker(message) || content.dice || content.widget
+    )
+    && !isForwardedMessage(message)
+    && !message.viaBotId
+    && !chat.isForbidden
+  );
+
+  const hasMessageEditRight = isOwnMessage(message) || (isChannel && getHasAdminRight(chat, 'editMessages'));
+  const isUploading = selectUploadProgress(global, message) !== undefined;
+
+  return !isMessageLocal(message) && !isActionMessage(message) && !isUploading
+    && isMessageEditable && hasMessageEditRight;
+}
+
 // This selector is slow and not to be used within lists (e.g. Message component)
 export function selectAllowedMessageActionsSlow<T extends GlobalState>(
   global: T, message: ApiMessage, threadId: ThreadId,
@@ -593,7 +732,6 @@ export function selectAllowedMessageActionsSlow<T extends GlobalState>(
     return {};
   }
 
-  const chatFullInfo = selectChatFullInfo(global, message.chatId);
   const isPrivate = isUserId(chat.id);
   const isChatWithSelf = selectIsChatWithSelf(global, message.chatId);
   const isBasicGroup = isChatBasicGroup(chat);
@@ -608,57 +746,10 @@ export function selectAllowedMessageActionsSlow<T extends GlobalState>(
   const isAction = isActionMessage(message);
   const hasTtl = hasMessageTtl(message);
   const { content } = message;
-  const isDocumentSticker = isMessageDocumentSticker(message);
   const isBoostMessage = message.content.action?.type === 'boostApply';
   const isMonoforum = chat.isMonoforum;
 
-  // https://github.com/telegramdesktop/tdesktop/blob/6627de646022af1394134974477109cd1439e1bb/Telegram/SourceFiles/data/data_peer_values.cpp#L367C2-L372C3
-  const canPinMessage = (() => {
-    if (isPrivate) return true;
-
-    if (isChannel) {
-      return getHasAdminRight(chat, 'editMessages');
-    }
-
-    const hasPinMessageRight = getHasAdminRight(chat, 'pinMessages');
-    const isPinMessageRightBanned = isUserRightBanned(chat, 'pinMessages', chatFullInfo);
-
-    if (isSuperGroup) {
-      const hasUsernameOrGeo = chat.hasUsername || chat.hasGeo;
-      return hasPinMessageRight || (!hasUsernameOrGeo && !isPinMessageRightBanned);
-    }
-
-    if (isBasicGroup) {
-      return !chat.isForbidden && !chat.isNotJoined
-        && (hasPinMessageRight || !isPinMessageRightBanned);
-    }
-
-    return hasPinMessageRight;
-  })();
-
-  // https://github.com/telegramdesktop/tdesktop/blob/335095a332607c41a8d20b47e61f5bbd66366d4b/Telegram/SourceFiles/data/data_peer.cpp#L653
-  const canEditMessagesIndefinitely = (() => {
-    if (content.todo) return true;
-    if (isPrivate) return isChatWithSelf;
-    if (isBasicGroup) return false;
-    if (isSuperGroup) return canPinMessage;
-    if (isChannel) return getHasAdminRight(chat, 'editMessages');
-    return false;
-  })();
-
-  const isMessageEditable = (
-    (
-      canEditMessagesIndefinitely
-      || getServerTime() - message.date < (global.config?.editTimeLimit || Infinity)
-    ) && !(
-      content.sticker || content.contact || content.pollId || content.action
-      || (content.video?.isRound) || content.location || content.invoice || content.giveaway || content.giveawayResults
-      || isDocumentSticker || content.dice
-    )
-    && !isForwarded
-    && !message.viaBotId
-    && !chat.isForbidden
-  );
+  const canPinMessage = selectCanPinMessagesInChat(global, chat);
 
   const isSavedDialog = getIsSavedDialog(chat.id, threadId, global.currentUserId);
 
@@ -696,8 +787,7 @@ export function selectAllowedMessageActionsSlow<T extends GlobalState>(
   );
 
   const hasMessageEditRight = isOwn || (isChannel && getHasAdminRight(chat, 'editMessages'));
-
-  const canEdit = !isLocal && !isAction && isMessageEditable && hasMessageEditRight;
+  const canEdit = selectCanEditMessage(global, message);
 
   const hasSticker = Boolean(message.content.sticker);
   const hasFavoriteSticker = hasSticker && selectIsStickerFavorite(global, message.content.sticker!);
@@ -1017,6 +1107,45 @@ export function selectMessageIdsByGroupId<T extends GlobalState>(global: T, chat
     .filter((id) => chatMessages[id].groupedId === groupedId);
 }
 
+// Album items have consecutive ids, so only the nearby ones are checked. The result keeps its identity until a message
+// of the chat changes.
+export function selectMessageAlbum<T extends GlobalState>(global: T, message: ApiMessage) {
+  const { chatId, id, groupedId } = message;
+  const byId = selectChatMessages(global, chatId);
+  if (!groupedId || !byId) return undefined;
+
+  let albumsById = ALBUMS_BY_CHAT_MESSAGES.get(byId);
+  if (!albumsById) {
+    albumsById = new Map();
+    ALBUMS_BY_CHAT_MESSAGES.set(byId, albumsById);
+  }
+
+  let album = albumsById.get(id);
+  if (!album && isLocalMessageId(id)) {
+    // Local ids are fractional, so they are not found by the nearby ids
+    album = selectMessageIdsByGroupId(global, chatId, groupedId)!.sort((a, b) => a - b).map((itemId) => byId[itemId]);
+    albumsById.set(id, album);
+  }
+
+  if (!album) {
+    album = [];
+    for (let itemId = id - MAX_ALBUM_ID_DISTANCE; itemId <= id + MAX_ALBUM_ID_DISTANCE; itemId++) {
+      if (byId[itemId]?.groupedId === groupedId) album.push(byId[itemId]);
+    }
+    albumsById.set(id, album);
+  }
+
+  return album;
+}
+
+// An album shows a single caption, which can belong to any of its items
+export function selectAlbumMessageIdToEdit<T extends GlobalState>(global: T, message: ApiMessage) {
+  const chatMessages = selectChatMessages(global, message.chatId);
+  const albumIds = selectMessageIdsByGroupId(global, message.chatId, message.groupedId!)!;
+
+  return albumIds.find((id) => chatMessages[id].content.text) ?? albumIds[0];
+}
+
 export function selectIsDocumentGroupSelected<T extends GlobalState>(
   global: T, chatId: string, groupedId: string,
   ...[tabId = getCurrentTabId()]: TabArgs<T>
@@ -1050,43 +1179,45 @@ export function selectNewestMessageWithBotKeyboardButtons<T extends GlobalState>
 
   const chatMessages = selectChatMessages(global, chatId);
   const ephemeralMessages = selectChatEphemeralMessages(global, chatId);
-  const viewportIds = selectViewportIds(global, chatId, threadId, tabId);
-  if (!chatMessages || !viewportIds) {
+  const listedIds = selectListedIds(global, chatId, threadId);
+  if (!chatMessages || !listedIds) {
     return undefined;
   }
 
   let keyboardMessage: ApiMessage | undefined;
   let hideKeyboardMessage: ApiMessage | undefined;
   let oldestDate: number | undefined;
-  let newestDate: number | undefined;
 
-  viewportIds.forEach((id) => {
-    const message = selectChatMessageOrEphemeral(global, chatId, id);
-    if (!message) return;
+  function scanHistoryTail(ids: number[], newerThan?: ApiMessage) {
+    for (let i = Math.max(ids.length - MESSAGE_LIST_VIEWPORT_LIMIT, 0); i < ids.length; i++) {
+      const message = selectChatMessageOrEphemeral(global, chatId, ids[i]);
+      if (!message || (newerThan && !isMessageNewer(message, newerThan))) continue;
 
-    if (oldestDate === undefined || message.date < oldestDate) oldestDate = message.date;
-    if (newestDate === undefined || message.date > newestDate) newestDate = message.date;
-    if (selectShouldDisplayReplyKeyboard(global, message) && isMessageNewer(message, keyboardMessage)) {
-      keyboardMessage = message;
+      if (oldestDate === undefined || message.date < oldestDate) oldestDate = message.date;
+      if (selectShouldDisplayReplyKeyboard(global, message) && isMessageNewer(message, keyboardMessage)) {
+        keyboardMessage = message;
+      }
+      if (selectShouldHideReplyKeyboard(global, message) && isMessageNewer(message, hideKeyboardMessage)) {
+        hideKeyboardMessage = message;
+      }
     }
-    if (selectShouldHideReplyKeyboard(global, message) && isMessageNewer(message, hideKeyboardMessage)) {
-      hideKeyboardMessage = message;
-    }
-  });
+  }
 
-  const isViewportNewest = selectIsViewportNewest(global, chatId, threadId, tabId);
+  scanHistoryTail(listedIds);
+
+  const viewportIds = selectViewportIds(global, chatId, threadId, tabId);
+  if (viewportIds) {
+    const newestListedMessage = selectChatMessageOrEphemeral(global, chatId, listedIds[listedIds.length - 1]);
+    scanHistoryTail(viewportIds, newestListedMessage);
+  }
+
   const topicId = Number(threadId);
   Object.values(ephemeralMessages || {}).forEach((message) => {
     if (message.anchorMsgId) return;
     const isInThread = topicId === MAIN_THREAD_ID
       ? message.ephemeralTopMsgId === undefined
       : message.ephemeralTopMsgId === topicId;
-    if (!isInThread) return;
-    if (oldestDate === undefined) {
-      if (!isViewportNewest) return;
-    } else if (message.date < oldestDate || (!isViewportNewest && message.date > newestDate!)) {
-      return;
-    }
+    if (!isInThread || (oldestDate !== undefined && message.date < oldestDate)) return;
 
     if (selectShouldDisplayReplyKeyboard(global, message) && isMessageNewer(message, keyboardMessage)) {
       keyboardMessage = message;
@@ -1397,40 +1528,6 @@ export function selectCanScheduleUntilOnline<T extends GlobalState>(global: T, i
     && !isChatWithSelf && !chatBot && isUserId(id) && selectUserStatus(global, id)?.wasOnline);
 }
 
-export function selectCustomEmojis(message: ApiMessage) {
-  const entities = message.content.text?.entities;
-  return entities?.filter((entity): entity is ApiMessageEntityCustomEmoji => (
-    entity.type === ApiMessageEntityTypes.CustomEmoji
-  ));
-}
-
-export function selectMessageCustomEmojiSets<T extends GlobalState>(
-  global: T, message: ApiMessage,
-): ApiStickerSetInfo[] | undefined {
-  const customEmojis = selectCustomEmojis(message);
-  if (!customEmojis) return MEMO_EMPTY_ARRAY;
-  const documents = customEmojis.map((entity) => selectCustomEmoji(global, entity.documentId));
-  // If some emoji still loading, do not return empty array
-  if (!documents.every(Boolean)) return undefined;
-  const sets = documents.map((doc) => doc.stickerSetInfo);
-
-  return sets.reduce((acc, set) => {
-    if ('shortName' in set) {
-      if (acc.some((s) => 'shortName' in s && s.shortName === set.shortName)) {
-        return acc;
-      }
-    }
-
-    if ('id' in set) {
-      if (acc.some((s) => 'id' in s && s.id === set.id)) {
-        return acc;
-      }
-    }
-    acc.push(set); // Optimization
-    return acc;
-  }, [] as ApiStickerSetInfo[]);
-}
-
 export function selectForwardsContainVoiceMessages<T extends GlobalState>(
   global: T,
   ...[tabId = getCurrentTabId()]: TabArgs<T>
@@ -1475,14 +1572,32 @@ export function selectMessageCopyContent<T extends GlobalState>(
 ) {
   if (message.isEphemeral) return message.content;
 
-  const chatLanguage = selectRequestedChatTranslationLanguage(global, message.chatId, tabId);
-  const messageLanguage = selectRequestedMessageTranslationLanguage(global, message.chatId, message.id, tabId);
-  const cacheKey = chatLanguage
-    ? getTranslationCacheKey(chatLanguage, selectRequestedChatTranslationTone(global, message.chatId, tabId))
-    : messageLanguage;
-
-  const translation = cacheKey ? selectMessageTranslations(global, message.chatId, cacheKey)[message.id] : undefined;
+  const cacheKey = selectMessageTranslationCacheKey(global, message.chatId, message.id, tabId);
+  const translation = selectMessageTranslation(global, message.chatId, message.id, cacheKey);
   return translation?.text || translation?.richMessage ? translation : message.content;
+}
+
+export function selectChatTranslationCacheKey<T extends GlobalState>(
+  global: T, chatId: string, ...[tabId = getCurrentTabId()]: TabArgs<T>
+) {
+  const chatLanguage = selectRequestedChatTranslationLanguage(global, chatId, tabId);
+  return chatLanguage
+    ? getTranslationCacheKey(chatLanguage, selectRequestedChatTranslationTone(global, chatId, tabId))
+    : undefined;
+}
+
+// A manual translation of one message is requested by its cache key
+export function selectMessageTranslationCacheKey<T extends GlobalState>(
+  global: T, chatId: string, messageId: number, ...[tabId = getCurrentTabId()]: TabArgs<T>
+) {
+  return selectChatTranslationCacheKey(global, chatId, tabId)
+    || selectRequestedMessageTranslationLanguage(global, chatId, messageId, tabId);
+}
+
+export function selectMessageTranslation<T extends GlobalState>(
+  global: T, chatId: string, messageId: number, cacheKey?: string,
+): TranslatedMessage | undefined {
+  return cacheKey ? selectMessageTranslations(global, chatId, cacheKey)[messageId] : undefined;
 }
 
 export function selectRequestedMessageTranslationLanguage<T extends GlobalState>(
@@ -1611,4 +1726,23 @@ export function selectReplyMessage<T extends GlobalState>(global: T, message: Ap
   }
 
   return selectChatMessage(global, replyInfo.replyToPeerId || message.chatId, replyInfo.replyToMsgId);
+}
+
+// The chat a widget is in, as the widget SDK names its kinds
+export function selectWidgetChatType<T extends GlobalState>(global: T, chatId: string): ChatType | undefined {
+  if (isUserId(chatId)) return 'private';
+  const chat = selectChat(global, chatId);
+  if (!chat) return undefined;
+  if (isChatChannel(chat)) return 'channel';
+  return isChatBasicGroup(chat) ? 'group' : 'supergroup';
+}
+
+// The bot that speaks for a widget: the inline bot it came through, otherwise its author, when that is a bot
+export function selectWidgetBotId<T extends GlobalState>(global: T, message: ApiMessage) {
+  if (message.viaBotId) return message.viaBotId;
+
+  // A message in a private chat carries no sender: the chat is its author
+  const authorId = message.forwardInfo ? message.forwardInfo.fromId : selectSender(global, message)?.id;
+  const author = authorId ? selectUser(global, authorId) : undefined;
+  return author && isUserBot(author) ? author.id : undefined;
 }

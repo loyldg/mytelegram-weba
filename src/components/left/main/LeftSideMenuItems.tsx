@@ -197,6 +197,7 @@ const LeftSideMenuItems = ({
       <MenuItem
         icon="saved-messages"
         onClick={handleSelectSaved}
+        testId="main-menu-saved"
       >
         {lang('MenuSavedMessages')}
       </MenuItem>
@@ -239,6 +240,7 @@ const LeftSideMenuItems = ({
       <MenuItem
         icon="settings"
         onClick={onSelectSettings}
+        testId="main-menu-settings"
       >
         {lang('MenuSettings')}
       </MenuItem>
@@ -263,7 +265,7 @@ const LeftSideMenuItems = ({
               icon="animations"
               onClick={handleAnimationLevelChange}
             >
-              <span className="menu-item-name capitalize">{lang('MenuUIFeaturesSwitch')}</span>
+              <span className="menu-item-name">{lang('MenuUIFeaturesSwitch')}</span>
               <Toggle value={animationLevelValue} />
             </MenuItem>
             <MenuSeparator />

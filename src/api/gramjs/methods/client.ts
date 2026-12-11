@@ -11,6 +11,8 @@ import { Logger as GramJsLogger } from '../../../lib/gramjs/extensions/index';
 
 import type { ThreadId } from '../../../types';
 import type {
+  ApiAccountConnection,
+  ApiAvatarUpload,
   ApiInitialArgs,
   ApiMediaFormat,
   ApiOnProgress,
@@ -30,6 +32,7 @@ import {
 import { buildApiPeerId } from '../apiBuilders/peers';
 import { buildApiStory } from '../apiBuilders/stories';
 import { buildApiUser, buildApiUserFullInfo } from '../apiBuilders/users';
+import { resetGiftTmpPassword } from '../giftTmpPassword';
 import {
   buildInputChannelFromLocalDb,
   buildInputPeerFromLocalDb,
@@ -46,18 +49,20 @@ import {
 } from '../helpers/localDb';
 import {
   buildApiError,
-  isResponseUpdate, log,
+  isResponseUpdate, log, TERMINATED_SESSION_ERRORS,
 } from '../helpers/misc';
 import localDb, { clearLocalDb, type InlineBotRepairInfo, type RepairInfo } from '../localDb';
 import { sendApiUpdate } from '../updates/apiUpdateEmitter';
 import { processAndUpdateEntities, processMessageAndUpdateThreadInfo } from '../updates/entityProcessor';
 import {
-  getDifference,
   init as initUpdatesManager,
+  processResponseUpdate,
   processUpdate,
   requestChannelDifference as requestChannelDifferenceFromUpdates,
   reset as resetUpdatesManager,
+  scheduleGetDifference,
   setOpenedChannelIds as setOpenedChannelIdsInUpdates,
+  stop as stopUpdatesManager,
   updateChannelState,
 } from '../updates/updateManager';
 import {
@@ -73,11 +78,14 @@ import {
   onWebAuthTokenFailed,
 } from './auth';
 import downloadMediaWithClient, { parseMediaUrl } from './media';
+import { clearTonConnectKeys } from './tonConnect';
+import { clearPreviousSigningKeys } from './wallet';
 
 import { ChatAbortController } from '../ChatAbortController';
 
 const DEFAULT_USER_AGENT = 'Unknown UserAgent';
 const DEFAULT_PLATFORM = 'Unknown platform';
+const ACCOUNT_REQUEST_TIMEOUT_MS = 10000;
 
 GramJsLogger.setLevel(DEBUG_GRAMJS ? 'debug' : 'warn');
 
@@ -112,26 +120,21 @@ export async function init(initialArgs: ApiInitialArgs, onConnected?: NoneToVoid
 
   (self as any).maxBufferSize = maxBufferSize;
 
-  client = new TelegramClient(
-    session,
-    TELEGRAM_API_ID,
-    TELEGRAM_API_HASH,
-    {
-      deviceModel: navigator.userAgent || userAgent || DEFAULT_USER_AGENT,
-      systemVersion: platform || DEFAULT_PLATFORM,
-      appVersion: `${APP_VERSION} ${APP_CODE_NAME}`,
-      useWSS: false,
-      additionalDcsDisabled: IS_TEST,
-      shouldDebugExportedSenders,
-      shouldForceHttpTransport,
-      shouldAllowHttpTransport,
-      dcId,
-      langPack: LANG_PACK,
-      langCode,
-      systemLangCode: navigator.language,
-      isTestServerRequested,
-    },
-  );
+  client = new TelegramClient(session, TELEGRAM_API_ID, TELEGRAM_API_HASH, {
+    deviceModel: navigator.userAgent || userAgent || DEFAULT_USER_AGENT,
+    systemVersion: platform || DEFAULT_PLATFORM,
+    appVersion: `${APP_VERSION} ${APP_CODE_NAME}`,
+    useWSS: true,
+    additionalDcsDisabled: IS_TEST,
+    shouldDebugExportedSenders,
+    shouldForceHttpTransport,
+    shouldAllowHttpTransport,
+    dcId,
+    langPack: LANG_PACK,
+    langCode,
+    systemLangCode: navigator.language,
+    isTestServerRequested,
+  });
 
   client.addEventHandler(handleGramJsUpdate, gramJsUpdateEventBuilder);
 
@@ -145,7 +148,7 @@ export async function init(initialArgs: ApiInitialArgs, onConnected?: NoneToVoid
     }
 
     try {
-      client.setPingCallback(getDifference);
+      client.setPingCallback(scheduleGetDifference);
       await client.start({
         phoneNumber: onRequestPhoneNumber,
         phoneCode: onRequestCode,
@@ -204,6 +207,8 @@ export function setIsPremium({ isPremium }: { isPremium: boolean }) {
 
 const LOG_OUT_TIMEOUT = 2500;
 export async function destroy(noLogOut = false, noClearLocalDb = false) {
+  stopUpdatesManager();
+
   if (!noLogOut && client.isConnected()) {
     await Promise.race([
       invokeRequest(new GramJs.auth.LogOut()),
@@ -214,9 +219,67 @@ export async function destroy(noLogOut = false, noClearLocalDb = false) {
   if (!noClearLocalDb) {
     clearLocalDb();
     resetUpdatesManager();
+    clearTonConnectKeys();
+    clearPreviousSigningKeys();
   }
 
+  resetGiftTmpPassword();
   client.destroy();
+}
+
+// Requests run without merging another account's entities or updates into the current account
+export async function invokeWithAccount<T extends GramJs.AnyRequest>(
+  request: T,
+  connection?: ApiAccountConnection,
+): Promise<T['__response'] | false | undefined> {
+  const accountClient = connection ? new TelegramClient(
+    new sessions.CallbackSession(connection.sessionData, () => undefined), TELEGRAM_API_ID, TELEGRAM_API_HASH,
+    {
+      deviceModel: navigator.userAgent || DEFAULT_USER_AGENT,
+      systemVersion: connection.platform || DEFAULT_PLATFORM,
+      appVersion: `${APP_VERSION} ${APP_CODE_NAME}`,
+      useWSS: true,
+      langPack: LANG_PACK,
+      langCode: connection.langCode,
+      systemLangCode: navigator.language,
+      shouldAllowHttpTransport: connection.shouldAllowHttpTransport,
+      shouldForceHttpTransport: connection.shouldForceHttpTransport,
+      isTestServerRequested: connection.sessionData.isTest,
+      additionalDcsDisabled: true,
+      autoReconnect: false,
+      connectionRetries: 1,
+      requestRetries: 1,
+      noMediaPreconnect: true,
+    },
+  ) : client;
+  const controller = new AbortController();
+  let timeout: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      (async () => {
+        try {
+          if (connection) await accountClient.connect();
+          if (controller.signal.aborted) return undefined;
+          return await accountClient.invoke(request, undefined, controller.signal);
+        } finally {
+          // A connection can finish after the timeout has already destroyed its client
+          if (connection) accountClient.destroy();
+        }
+      })(),
+      new Promise<undefined>((resolve) => {
+        timeout = setTimeout(() => {
+          controller.abort();
+          resolve(undefined);
+        }, ACCOUNT_REQUEST_TIMEOUT_MS);
+      }),
+    ]);
+  } catch (err) {
+    // Requests can contain credentials that must not enter diagnostic logs, so only a terminated session is reported
+    return err instanceof RPCError && TERMINATED_SESSION_ERRORS.has(err.errorMessage) ? false : undefined;
+  } finally {
+    clearTimeout(timeout);
+    if (connection) accountClient.destroy();
+  }
 }
 
 export function disconnect() {
@@ -321,7 +384,7 @@ export async function invokeRequest<T extends GramJs.AnyRequest>(
     }
 
     if (!shouldIgnoreUpdates && isResponseUpdate(result)) {
-      processUpdate(result);
+      processResponseUpdate(result);
     }
 
     return shouldReturnTrue ? result && true : result;
@@ -364,7 +427,7 @@ export function invokeRequestBeacon<T extends GramJs.AnyRequest>(
 
 export async function downloadMedia(
   args: {
-    url: string; mediaFormat: ApiMediaFormat; start?: number; end?: number; isHtmlAllowed?: boolean;
+    url: string; mediaFormat: ApiMediaFormat; start?: number; end?: number;
   },
   onProgress?: ApiOnProgress,
 ) {
@@ -409,6 +472,12 @@ export async function downloadMedia(
 
 export function uploadFile(file: File, onProgress?: ApiOnProgress) {
   return client.uploadFile({ file, onProgress, workers: UPLOAD_WORKERS });
+}
+
+export async function uploadAvatar({ file, video, videoStartTs }: ApiAvatarUpload) {
+  const [inputFile, inputVideo] = await Promise.all([uploadFile(file), video ? uploadFile(video) : undefined]);
+
+  return { file: inputFile, video: inputVideo, videoStartTs: inputVideo ? videoStartTs : undefined };
 }
 
 export function updateTwoFaSettings(params: TwoFaParams) {

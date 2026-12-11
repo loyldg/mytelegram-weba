@@ -8,7 +8,7 @@ import type { ThemeKey, WebPageMediaSize } from '../../../types';
 import { getPhotoFullDimensions } from '../../../global/helpers';
 import buildClassName from '../../../util/buildClassName';
 import { tryParseDeepLink } from '../../../util/deepLinkParser';
-import trimText from '../../../util/trimText';
+import trimText from '../../../util/text/trimText';
 import renderText from '../../common/helpers/renderText';
 import { getWebpageButtonIcon, getWebpageButtonLangKey } from './helpers/webpageType';
 
@@ -220,6 +220,7 @@ const WebPage = ({
     <PeerColorWrapper
       className={className}
       data-initial={(siteName || displayUrl)[0]}
+      data-testid="message-webpage"
       dir={lang.isRtl ? 'rtl' : 'auto'}
       onClick={handleContainerClick}
     >

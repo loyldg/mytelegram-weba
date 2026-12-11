@@ -58,6 +58,7 @@ type OwnProps = {
   emojiStatusSize?: number;
   noRtl?: boolean;
   noAvatar?: boolean;
+  forceRoundAvatar?: boolean;
   noStatusOrTyping?: boolean;
   withStory?: boolean;
   storyViewerOrigin?: StoryViewerOrigin;
@@ -83,6 +84,7 @@ const GroupChatInfo = ({
   statusIcon,
   avatarSize = 'medium',
   noAvatar,
+  forceRoundAvatar,
   status,
   withDots,
   withMediaViewer,
@@ -196,6 +198,7 @@ const GroupChatInfo = ({
             shouldRestoreHeight
             activeKey={messagesCount !== undefined ? 1 : 2}
             className="message-count-transition"
+            noHeavyAnimation
           >
             {messagesCount !== undefined
               ? lang('Messages', { count: messagesCount }, { pluralValue: messagesCount })
@@ -252,6 +255,7 @@ const GroupChatInfo = ({
             size={avatarSize}
             peer={chat}
             withStory={withStory}
+            forceRound={forceRoundAvatar}
             asMessageBubble={Boolean(monoforumChannel)}
             storyViewerOrigin={storyViewerOrigin}
             storyViewerMode="single-peer"

@@ -9,7 +9,7 @@ addActionHandler('openWalletModal', (global, actions, payload): ActionReturnType
   const {
     initialRecipient, initialAmount, initialComment, isInitialCommentEncrypted, shouldCloseAfterSend,
     shouldCloseOnBack, initialTransactionId, shouldShowIntro, shouldReleaseKey, shouldOpenTonConnect,
-    tabId = getCurrentTabId(),
+    shouldOpenCollectibles, shouldOpenReceive, tabId = getCurrentTabId(),
   } = payload || {};
 
   // The wallet state is not fetched here: the modal's poll makes its first call on open
@@ -23,6 +23,7 @@ addActionHandler('openWalletModal', (global, actions, payload): ActionReturnType
     walletModal: {
       initialRecipient, initialAmount, initialComment, isInitialCommentEncrypted, shouldCloseAfterSend,
       shouldCloseOnBack, initialTransactionId, shouldShowIntro, shouldReleaseKey, shouldOpenTonConnect,
+      shouldOpenCollectibles, shouldOpenReceive,
     },
   }, tabId);
 });
@@ -56,17 +57,30 @@ addActionHandler('dismissWalletIntro', (global, actions, payload): ActionReturnT
   return updateTabState(global, { walletModal: { ...walletModal, shouldShowIntro: undefined } }, tabId);
 });
 
+addActionHandler('clearWalletReceiveRequest', (global, actions, payload): ActionReturnType => {
+  const { tabId = getCurrentTabId() } = payload || {};
+  const { walletModal } = global.byTabId[tabId];
+
+  if (!walletModal?.shouldOpenReceive) return undefined;
+
+  return updateTabState(global, { walletModal: { ...walletModal, shouldOpenReceive: undefined } }, tabId);
+});
+
 addTabStateResetterAction('clearWalletTransfer', 'walletTransfer');
 
 addTabStateResetterAction('clearWalletTransferFee', 'walletTransferFee');
+
+addTabStateResetterAction('clearWalletGiftDeposit', 'walletGiftDeposit');
 
 addTabStateResetterAction('clearWalletMnemonic', 'walletMnemonic');
 
 addTabStateResetterAction('clearWalletBackup', 'walletBackup');
 
-addTabStateResetterAction('clearWalletReplace', 'walletReplace');
+addTabStateResetterAction('clearWalletKeyRotation', 'walletKeyRotation');
 
-addTabStateResetterAction('clearWalletBuy', 'walletBuy');
+addTabStateResetterAction('clearWalletSavedRemoval', 'walletSavedRemoval');
+
+addTabStateResetterAction('clearWalletReplace', 'walletReplace');
 
 addTabStateResetterAction('clearWalletCommentDecryption', 'walletCommentDecryption');
 

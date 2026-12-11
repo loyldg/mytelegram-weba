@@ -3,21 +3,24 @@ import {
 } from '../../lib/teact/teact';
 
 import type {
-  ApiFormattedText, ApiMessage, ApiMessageEntity, ApiStory,
+  ApiFormattedText, ApiMessage, ApiStory,
 } from '../../api/types';
 import type { ObserveFn } from '../../hooks/useIntersectionObserver';
 import type { ThreadId } from '../../types';
+import type { PreviewEntity } from '../../types/preview';
 import { ApiMessageEntityTypes } from '../../api/types';
 
+import { getIsGpuCanvasAvailable } from '../../lib/gpuCanvas/gpuCanvas';
 import { extractMessageText, stripCustomEmoji } from '../../global/helpers';
-import trimText from '../../util/trimText';
-import { insertTextEntity, renderTextWithEntities } from './helpers/renderTextWithEntities';
+import { renderTextWithEntities } from './helpers/renderTextWithEntities';
 
+import useDerivedState from '../../hooks/useDerivedState';
 import useLang from '../../hooks/useLang';
 import useLastCallback from '../../hooks/useLastCallback';
 import useSyncEffect from '../../hooks/useSyncEffect';
 import useUniqueId from '../../hooks/useUniqueId';
 
+import SharedCanvas from './SharedCanvas';
 import TypingWrapper from './TypingWrapper';
 
 interface OwnProps {
@@ -26,18 +29,12 @@ interface OwnProps {
   forcedText?: ApiFormattedText;
   isForAnimation?: boolean;
   emojiSize?: number;
-  highlight?: string;
-  asPreview?: boolean;
-  truncateLength?: number;
   isProtected?: boolean;
   observeIntersectionForLoading?: ObserveFn;
   observeIntersectionForPlaying?: ObserveFn;
   withTranslucentThumbs?: boolean;
   shouldRenderAsHtml?: boolean;
-  inChatList?: boolean;
   forcePlayback?: boolean;
-  focusedQuote?: string;
-  focusedQuoteOffset?: number;
   isInSelectMode?: boolean;
   canBeEmpty?: boolean;
   maxTimestamp?: number;
@@ -54,18 +51,12 @@ function MessageText({
   forcedText,
   isForAnimation,
   emojiSize,
-  highlight,
-  asPreview,
-  truncateLength,
   isProtected,
   observeIntersectionForLoading,
   observeIntersectionForPlaying,
   withTranslucentThumbs,
   shouldRenderAsHtml,
-  inChatList,
   forcePlayback,
-  focusedQuote,
-  focusedQuoteOffset,
   isInSelectMode,
   canBeEmpty,
   maxTimestamp,
@@ -75,65 +66,38 @@ function MessageText({
   canAnimateTextStreaming,
   onTypingAnimationEnd,
 }: OwnProps) {
-  const sharedCanvasRef = useRef<HTMLCanvasElement>();
-  const sharedCanvasHqRef = useRef<HTMLCanvasElement>();
-
   const textCacheBusterRef = useRef(0);
 
   const lang = useLang();
 
-  const formattedText = forcedText || extractMessageText(messageOrStory, inChatList);
+  const formattedText = forcedText || extractMessageText(messageOrStory);
   const adaptedFormattedText = isForAnimation && formattedText ? stripCustomEmoji(formattedText) : formattedText;
   const { text, entities } = adaptedFormattedText || {};
-
-  const entitiesWithFocusedQuote = useMemo(() => {
-    if (!text || !focusedQuote) return entities;
-
-    const offsetIndex = text.indexOf(focusedQuote, focusedQuoteOffset);
-    const index = offsetIndex >= 0 ? offsetIndex : text.indexOf(focusedQuote); // Fallback to first occurrence
-    const lendth = focusedQuote.length;
-    if (index >= 0) {
-      return insertTextEntity(entities || [], {
-        offset: index,
-        length: lendth,
-        type: ApiMessageEntityTypes.QuoteFocus,
-      });
-    }
-
-    return entities;
-  }, [text, entities, focusedQuote, focusedQuoteOffset]);
 
   const containerId = useUniqueId();
 
   useSyncEffect(() => {
     textCacheBusterRef.current += 1;
-  }, [text, entitiesWithFocusedQuote]);
+  }, [text, entities]);
 
-  const withSharedCanvas = useMemo(() => {
-    if (shouldAnimateTyping) {
-      return false;
-    }
+  const canUseGpuCanvas = useDerivedState(getIsGpuCanvasAvailable) && !shouldRenderAsHtml;
 
-    const customEmojisCount = countCustomEmojis(entitiesWithFocusedQuote);
-    return customEmojisCount >= MIN_CUSTOM_EMOJIS_FOR_SHARED_CANVAS
-      && !hasSpoileredCustomEmojis(entitiesWithFocusedQuote);
-  }, [entitiesWithFocusedQuote, shouldAnimateTyping]);
+  const withSharedCanvas = useMemo(() => (
+    !shouldAnimateTyping && getShouldUseSharedCanvas(entities, canUseGpuCanvas)
+  ), [entities, shouldAnimateTyping, canUseGpuCanvas]);
+  const isGpuCanvas = withSharedCanvas && canUseGpuCanvas;
 
   const renderText = useLastCallback((t: ApiFormattedText) => {
     return renderTextWithEntities({
       text: t.text,
       entities: t.entities,
-      highlight,
       emojiSize,
       shouldRenderAsHtml,
       containerId,
-      asPreview,
       isProtected,
       observeIntersectionForLoading,
       observeIntersectionForPlaying,
       withTranslucentThumbs,
-      sharedCanvasRef: withSharedCanvas ? sharedCanvasRef : undefined,
-      sharedCanvasHqRef: withSharedCanvas ? sharedCanvasHqRef : undefined,
       cacheBuster: textCacheBusterRef.current.toString(),
       forcePlayback,
       isInSelectMode,
@@ -149,38 +113,55 @@ function MessageText({
   }
 
   const textToRender: ApiFormattedText = {
-    text: trimText(text || '', truncateLength),
-    entities: entitiesWithFocusedQuote,
+    text: text || '',
+    entities,
   };
   const shouldRenderTypingPlaceholder = !('previousLocalId' in messageOrStory) || !messageOrStory.previousLocalId;
 
-  return (
-    <>
-      {[
-        withSharedCanvas && <canvas key="shared-canvas" ref={sharedCanvasRef} className="shared-canvas" />,
-        withSharedCanvas && <canvas key="shared-canvas-hq" ref={sharedCanvasHqRef} className="shared-canvas" />,
-        shouldAnimateTyping ? (
-          <TypingWrapper
-            key="typing-wrapper"
-            formattedText={textToRender}
-            renderText={renderText}
-            shouldAnimateMask={canAnimateTextStreaming}
-            noInitialAnimation={noInitialTypingAnimation}
-            shouldRenderPlaceholder={shouldRenderTypingPlaceholder}
-            onCompleted={onTypingAnimationEnd}
-            completionKey={messageOrStory.id}
-          />
-        ) : renderText(textToRender),
-      ].flat().filter(Boolean)}
-    </>
-  );
+  if (shouldAnimateTyping) {
+    return (
+      <TypingWrapper
+        formattedText={textToRender}
+        renderText={renderText}
+        shouldAnimateMask={canAnimateTextStreaming}
+        noInitialAnimation={noInitialTypingAnimation}
+        shouldRenderPlaceholder={shouldRenderTypingPlaceholder}
+        onCompleted={onTypingAnimationEnd}
+        completionKey={messageOrStory.id}
+      />
+    );
+  }
+
+  if (withSharedCanvas) {
+    return (
+      <SharedCanvas isGpu={isGpuCanvas} contentKey={textCacheBusterRef.current}>
+        {renderText(textToRender)}
+      </SharedCanvas>
+    );
+  }
+
+  return <>{renderText(textToRender)}</>;
 }
 
-function countCustomEmojis(entities?: ApiMessageEntity[]) {
+export function getShouldUseSharedCanvas(entities: PreviewEntity[] | undefined, canUseGpuCanvas: boolean) {
+  const customEmojisCount = countCustomEmojis(entities);
+  if (canUseGpuCanvas) {
+    return customEmojisCount >= MIN_CUSTOM_EMOJIS_FOR_SHARED_CANVAS || hasSpoilers(entities);
+  }
+
+  return customEmojisCount >= MIN_CUSTOM_EMOJIS_FOR_SHARED_CANVAS
+    && !hasSpoileredCustomEmojis(entities);
+}
+
+function countCustomEmojis(entities?: PreviewEntity[]) {
   return entities?.filter((entity) => entity.type === ApiMessageEntityTypes.CustomEmoji).length || 0;
 }
 
-function hasSpoileredCustomEmojis(entities?: ApiMessageEntity[]) {
+function hasSpoilers(entities?: PreviewEntity[]) {
+  return Boolean(entities?.some((entity) => entity.type === ApiMessageEntityTypes.Spoiler));
+}
+
+function hasSpoileredCustomEmojis(entities?: PreviewEntity[]) {
   const spoilers = entities?.filter((entity) => entity.type === ApiMessageEntityTypes.Spoiler);
   if (!spoilers?.length) {
     return false;

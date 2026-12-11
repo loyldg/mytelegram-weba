@@ -14,7 +14,7 @@ import buildClassName from '../../../util/buildClassName';
 import buildStyle from '../../../util/buildStyle';
 import { waitForTransitionEnd } from '../../../util/cssAnimationEndListeners';
 import { compact } from '../../../util/iteratees';
-import { formatIntegerCompact } from '../../../util/textFormat';
+import { formatIntegerCompact } from '../../../util/text/textFormat';
 import renderText from '../../common/helpers/renderText';
 import { ChatAnimationTypes } from './hooks';
 
@@ -32,7 +32,6 @@ import styles from './Archive.module.scss';
 
 type OwnProps = {
   archiveSettings: GlobalState['archiveSettings'];
-  isFoldersSidebarShown?: boolean;
   offsetTop?: number;
   animationType: ChatAnimationTypes;
   onClick?: NoneToVoidFunction;
@@ -50,7 +49,6 @@ const ANIMATION_RESET_DELAY = 200;
 
 const Archive = ({
   archiveSettings,
-  isFoldersSidebarShown,
   offsetTop,
   animationType,
   onClick,
@@ -200,9 +198,7 @@ const Archive = ({
       className={buildClassName(
         styles.root,
         archiveSettings.isMinimized && styles.minimized,
-        isFoldersSidebarShown && archiveSettings.isMinimized && styles.noMarginTop,
         !shouldAnimateRef.current && styles.noAnimation,
-        offsetTop && styles.noMarginTop,
         'chat-item-clickable',
         'chat-item-archive',
       )}

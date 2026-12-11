@@ -20,6 +20,7 @@ import type {
   ApiInputRichMessage,
   ApiInputSuggestedPostInfo,
   ApiLabeledPrice,
+  ApiMediaArea,
   ApiMediaFormat,
   ApiMessage,
   ApiMessageEntity,
@@ -42,6 +43,7 @@ import type {
   ApiStickerSet,
   ApiStory,
   ApiStorySkipped,
+  ApiThemeSettings,
   ApiThreadInfo,
   ApiTopic,
   ApiTypingStatus,
@@ -54,6 +56,7 @@ import type { DC_IDS } from '../config';
 import type { SearchResultKey } from '../util/keys/searchResultKey';
 import type { IconName } from './icons';
 import type { RegularLangKey } from './language';
+import type { MediaEditState, MediaTrim, StoryWidget } from './mediaEditor';
 
 export type TextPart = TeactNode;
 
@@ -71,6 +74,7 @@ export type SessionUserInfo = {
 };
 
 export type SharedSessionData = {
+  pushKey?: string;
   date?: number;
   dcId: number;
   authKeyCreatedAt?: ApiSessionData['authKeyCreatedAt'];
@@ -118,6 +122,7 @@ export type ThreadId = string | number;
 export type ForwardTarget = {
   chatId: string;
   topicId?: number;
+  confirmedStars?: number;
 };
 
 export type ThemeKey = 'light' | 'dark';
@@ -125,13 +130,14 @@ export type AnimationLevel = 0 | 1 | 2;
 export type FoldersPosition = 'top' | 'left';
 export type PerformanceTypeKey = (
   'pageTransitions' | 'messageSendingAnimations' | 'mediaViewerAnimations'
-  | 'messageComposerAnimations' | 'contextMenuAnimations' | 'contextMenuBlur'
+  | 'messageComposerAnimations' | 'contextMenuAnimations' | 'contextMenuBlur' | 'glassEffect'
   | 'rightColumnAnimations' | 'animatedEmoji' | 'loopAnimatedStickers' | 'reactionEffects' | 'stickerEffects'
-  | 'autoplayGifs' | 'autoplayVideos' | 'storyRibbonAnimations' | 'snapEffect' | 'textStreaming'
+  | 'autoplayGifs' | 'autoplayVideos' | 'storyRibbonAnimations' | 'textStreaming'
 );
 export type PerformanceType = Record<PerformanceTypeKey, boolean>;
 
 export interface IThemeSettings {
+  // An empty string selects the built-in wallpaper; `undefined` allows the color theme's wallpaper
   background?: string;
   backgroundColor?: string;
   secondBackgroundColor?: string;
@@ -144,6 +150,8 @@ export interface IThemeSettings {
   patternIntensityFactor?: number;
   isPattern?: boolean;
   isBlurred?: boolean;
+  serverThemeSettings?: ApiThemeSettings;
+  chatThemeEmoticon?: string;
 }
 
 export type LangCode = (
@@ -156,6 +164,7 @@ export type TimeFormat = '24h' | '12h';
 export interface AccountSettings {
   hasWebNotifications: boolean;
   hasPushNotifications: boolean;
+  shouldShowPushPreviewsWhenLocked: boolean;
   hasContactJoinedNotifications?: boolean;
   shouldNotifyAboutPinnedMessages: boolean;
   notificationSoundVolume: number;
@@ -183,6 +192,7 @@ export interface AccountSettings {
   shouldNewNonContactPeersRequirePremium?: boolean;
   defaultHistoryTtl?: number;
   nonContactPeersPaidStars?: number;
+  permanentFreeMessagesLink?: string;
   shouldDisplayGiftsButton?: boolean;
   disallowedGifts?: ApiDisallowedGiftsSettings;
   shouldHideReadMarks?: boolean;
@@ -210,8 +220,13 @@ export interface ShippingOption {
 
 export type SettingsHighlight = {
   langKey: RegularLangKey;
-  isInHeaderMenu?: boolean;
 };
+
+export type SettingsConfirmation = 'askQuestion' | 'logOut' | 'terminateAllSessions' | 'terminateAllWebSessions';
+
+export type SettingsAction = SettingsConfirmation | 'openPremium' | 'openStars' | 'openTon' | 'sendGift' | 'openFaq'
+  | 'openPrivacyPolicy' | 'uploadWallpaper' | 'resetWallpaper' | 'openPasskeys' | 'setBirthday'
+  | 'setAccountTtl' | 'openWallet';
 
 export enum SettingsScreens {
   Main,
@@ -311,6 +326,7 @@ export enum SettingsScreens {
   DoNotTranslate,
   FoldersShare,
   Passkeys,
+  KeyboardShortcuts,
 }
 
 export type StickerSetOrReactionsSetOrRecent = Pick<ApiStickerSet, (
@@ -397,6 +413,81 @@ export enum StoryViewerOrigin {
   SearchResult,
 }
 
+export type StoryPublisherStep = 'loading' | 'editor' | 'settings';
+
+export type StoryPublisherSource = {
+  blobUrl: string;
+  mimeType: string;
+  filename: string;
+  size: number;
+};
+
+export type StoryPublisherEdit = {
+  storyId: number;
+  editState?: MediaEditState;
+  caption?: ApiFormattedText;
+  // Areas of a story made in another client, which the editor has no layers for
+  retainedAreas?: ApiMediaArea[];
+};
+
+export type StoryPublisherDraft = {
+  id: string;
+  editState: MediaEditState;
+  caption?: ApiFormattedText;
+  period: number;
+  music?: { audioId: string; trim: MediaTrim; blobUrl: string };
+};
+
+export type StoryPublisherRepost = {
+  peerId: string;
+  storyId: number;
+};
+
+export type StoryPublisherState = {
+  peerId: string;
+  step: StoryPublisherStep;
+  // Downloaded media arrives after the publisher opens; a repost has none and goes straight to the settings
+  source?: StoryPublisherSource;
+  // Ties the media that is still loading to the publisher that asked for it
+  loadingId?: string;
+  edit?: StoryPublisherEdit;
+  draft?: StoryPublisherDraft;
+  repost?: StoryPublisherRepost;
+  caption?: ApiFormattedText;
+  widget?: StoryWidget;
+  music?: ApiAudio;
+};
+
+export type StoryPrivacyVisibility = 'everybody' | 'contacts' | 'closeFriends' | 'nobody';
+
+export type StoryPrivacyChoice = {
+  visibility: StoryPrivacyVisibility;
+  excludedEveryoneIds: string[];
+  excludedContactIds: string[];
+  selectedIds: string[];
+};
+
+export type StoryPostSettings = {
+  privacy: StoryPrivacyChoice;
+  isPinned: boolean;
+  isNoForwards: boolean;
+  period: number;
+};
+
+export type StoryPublishSettings = StoryPostSettings & {
+  peerId: string;
+  albumIds?: number[];
+};
+
+export type StoryUploadState = 'preparing' | 'uploading' | 'failed';
+
+export type StoryUpload = {
+  id: string;
+  peerId: string;
+  state: StoryUploadState;
+  progress: number;
+};
+
 export type AudioVariant = 'inline' | 'sharedMedia' | 'search' | 'attachment' | 'oneTimeModal';
 
 export type PlaybackMediaType = 'audio' | 'voice';
@@ -405,7 +496,6 @@ export type PlaybackSource =
   | { type: 'chat'; chatId: string; threadId: ThreadId; mediaType: PlaybackMediaType }
   | { type: 'globalSearch'; mediaType: PlaybackMediaType }
   | { type: 'savedMusic'; peerId: string }
-  | { type: 'richMessage'; chatId: string; threadId: ThreadId; messageId: number }
   | { type: 'single' };
 
 export type PlaybackContextType = 'message' | 'savedMusic' | 'instantView' | 'musicSearch';
@@ -427,6 +517,8 @@ export type PlaybackCapabilities = {
   mediaSession: 'own' | 'keep' | 'clear';
   withAutoAdvance: boolean;
 };
+
+export type RoundVideoMode = 'mini' | 'large';
 
 export type RepeatMode = 'none' | 'one' | 'all';
 export type OrderMode = 'default' | 'reverse' | 'shuffle';
@@ -705,6 +797,7 @@ export interface TabThread {
   scrollOffset?: number;
   replyStack?: number[];
   viewportIds?: number[];
+  hiddenBotKeyboardId?: number;
 }
 
 export interface ThreadReadState {
@@ -719,6 +812,8 @@ export interface ThreadReadState {
 
   lastReadOutboxMessageId?: number;
   lastReadInboxMessageId?: number;
+  // The counters received from the server include messages up to this one
+  lastCountedMessageId?: number;
 }
 
 export interface ThreadLocalState {
@@ -738,6 +833,7 @@ export interface ThreadLocalState {
   draft?: ApiDraft;
 
   noWebPage?: boolean;
+  webPagePreviewId?: string;
 
   typingStatusByPeerId?: Record<string, ApiTypingStatus>;
 
@@ -839,6 +935,8 @@ export type CallSound = (
 
 export type BotAppPermissions = {
   geolocation?: boolean;
+  camera?: boolean;
+  microphone?: boolean;
 };
 
 export type GiftProfileFilterOptions = {
@@ -857,6 +955,8 @@ export type ResaleGiftsFilterOptions = {
   patternAttributes?: ApiStarGiftAttributeIdPattern[];
   backdropAttributes?: ApiStarGiftAttributeIdBackdrop[];
   starsOnly?: boolean;
+  tonOnly?: boolean;
+  fragmentOnly?: boolean;
 };
 
 export type SendMessageParams = {

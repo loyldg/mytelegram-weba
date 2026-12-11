@@ -15,6 +15,8 @@ use crate::window::{WINDOW_STATES, WindowState};
 
 #[cfg(target_os = "macos")]
 mod mac;
+#[cfg(target_os = "macos")]
+mod webkit;
 
 #[derive(Debug)]
 pub struct AppStateStruct {
@@ -167,6 +169,10 @@ pub fn run() {
     _ => {}
   });
 
+  let app = app.on_page_load(|webview, payload| {
+    deeplink::handle_page_load(webview.app_handle(), payload.event());
+  });
+
   let app = app.setup(|app| {
     // Manage app state
     app.manage(AppState::new(AppStateStruct::default()));
@@ -196,7 +202,8 @@ pub fn run() {
     set_window_title,
     open_new_window_cmd,
     save_current_url,
-    set_menu_translations
+    set_menu_translations,
+    deeplink::take_pending_deep_links
   ]);
 
   app
@@ -322,6 +329,12 @@ pub(crate) fn open_new_window(
   app: tauri::AppHandle,
   url: String,
 ) -> Result<tauri::WebviewWindow, String> {
+  // The WebKit configuration can only be created on the main thread
+  #[cfg(target_os = "macos")]
+  let Some(mtm) = objc2::MainThreadMarker::new() else {
+    return open_new_window_on_main_thread(app, url);
+  };
+
   let base_url = Url::parse(BASE_URL).map_err(|err| format!("Invalid base URL: {err}"))?;
   let url = resolve_app_url(&url, &base_url).ok_or_else(|| format!("Disallowed app URL: {url}"))?;
   let window_label = Uuid::new_v4().to_string();
@@ -385,6 +398,9 @@ pub(crate) fn open_new_window(
   let new_window_builder = new_window_builder.title_bar_style(tauri::TitleBarStyle::Overlay);
   #[cfg(target_os = "macos")]
   let new_window_builder = new_window_builder.title("");
+  #[cfg(target_os = "macos")]
+  let new_window_builder =
+    new_window_builder.with_webview_configuration(webkit::create_webview_configuration(mtm));
 
   let window = new_window_builder.build().map_err(|err| err.to_string())?;
 
@@ -407,6 +423,24 @@ pub(crate) fn open_new_window(
   Ok(window)
 }
 
+#[cfg(target_os = "macos")]
+fn open_new_window_on_main_thread(
+  app: tauri::AppHandle,
+  url: String,
+) -> Result<tauri::WebviewWindow, String> {
+  let (sender, receiver) = std::sync::mpsc::channel();
+  let app_handle = app.clone();
+  app
+    .run_on_main_thread(move || {
+      sender
+        .send(open_new_window(app_handle, url))
+        .unwrap_or_default();
+    })
+    .map_err(|err| err.to_string())?;
+
+  receiver.recv().map_err(|err| err.to_string())?
+}
+
 fn resolve_app_url(url: &str, base_url: &Url) -> Option<Url> {
   let url = base_url.join(url).ok()?;
 
@@ -414,5 +448,8 @@ fn resolve_app_url(url: &str, base_url: &Url) -> Option<Url> {
 }
 
 fn is_allowed_app_url(url: &Url, base_url: &Url) -> bool {
-  matches!(url.scheme(), "http" | "https") && url.origin() == base_url.origin()
+  // Exact path, not prefix: other pages under the base path (e.g. `get/`) must not get IPC
+  matches!(url.scheme(), "http" | "https")
+    && url.origin() == base_url.origin()
+    && url.path().trim_end_matches('/') == base_url.path().trim_end_matches('/')
 }

@@ -30,6 +30,7 @@ export type OwnProps = {
   );
   backgroundImage?: string;
   id?: string;
+  testId?: string;
   className?: string;
   round?: boolean;
   pill?: boolean;
@@ -57,6 +58,7 @@ export type OwnProps = {
   withPremiumGradient?: boolean;
   withSparkleEffect?: boolean;
   noSparkleAnimation?: boolean;
+  isSparkleEffectHidden?: boolean;
   noPreventDefault?: boolean;
   noClickTransitionReset?: boolean;
   noForcedUpperCase?: boolean;
@@ -85,6 +87,7 @@ const Button = ({
   ref,
   type = 'button',
   id,
+  testId,
   children,
   size = 'default',
   color = 'primary',
@@ -101,6 +104,7 @@ const Button = ({
   withPremiumGradient,
   withSparkleEffect,
   noSparkleAnimation,
+  isSparkleEffectHidden,
   ariaLabel,
   ariaControls,
   ariaSelected,
@@ -236,7 +240,9 @@ const Button = ({
 
   const content = (
     <>
-      {withSparkleEffect && <Sparkles preset="button" noAnimation={noSparkleAnimation} />}
+      {withSparkleEffect && (
+        <Sparkles preset="button" noAnimation={noSparkleAnimation} isHidden={isSparkleEffectHidden} />
+      )}
       {renderContent()}
       {!isNotInteractive && ripple && (
         <RippleEffect />
@@ -249,6 +255,7 @@ const Button = ({
       <a
         ref={elementRef as ElementRef<HTMLAnchorElement>}
         id={id}
+        data-testid={testId}
         className={fullClassName}
         href={href}
         title={ariaLabel}
@@ -274,6 +281,7 @@ const Button = ({
     <button
       ref={elementRef as ElementRef<HTMLButtonElement>}
       id={id}
+      data-testid={testId}
       type={type}
       className={fullClassName}
       onClick={IS_TOUCH_ENV || noFastClick ? handleClick : undefined}

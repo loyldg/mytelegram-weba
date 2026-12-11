@@ -1,8 +1,8 @@
+import type { ApiWalletGiftDeposit } from '../../../api/types';
+
 export enum WalletScreen {
   Main,
   Receive,
-  Buy,
-  BuyAmount,
   Currency,
   Send,
   SendAmount,
@@ -25,8 +25,8 @@ export enum WalletScreen {
   Intro,
 }
 
-export type PasswordIntent = 'phrase' | 'send' | 'decrypt' | 'enableBackup' | 'disableBackup' | 'replace'
-  | 'tonConnect';
+export type PasswordIntent = 'phrase' | 'send' | 'decrypt' | 'enableBackup' | 'disableBackup' | 'confirmKeyRotation'
+  | 'replace' | 'removeSaved' | 'tonConnect' | 'giftSale';
 
 export type WalletTransferPayload = {
   toAddress: string;
@@ -37,6 +37,7 @@ export type WalletTransferPayload = {
   shouldEncryptComment?: boolean;
   shouldSendAll?: boolean;
   collectibleAddress?: string;
+  giftDeposit?: ApiWalletGiftDeposit;
   // The relayer was to pay the fee
   isGasless?: boolean;
   isAnimated?: boolean;

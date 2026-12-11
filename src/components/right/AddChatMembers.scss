@@ -1,12 +1,19 @@
+@use "../../styles/mixins";
+
 .AddChatMembers {
+  // The member picker lies on translucent cards, so its hover fill is translucent too
+  @include mixins.with-glass {
+    --color-item-hover: var(--color-interactive-element-hover);
+  }
+
   position: relative;
-
   overflow: hidden;
-
   height: 100%;
   padding: 1rem;
 
-  background: var(--color-background-secondary);
+  @include mixins.without-glass {
+    background: var(--color-background-secondary);
+  }
 
   &-inner {
     overflow: hidden;

@@ -1,5 +1,5 @@
 import { memo, useEffect, useRef, useState } from '../../../lib/teact/teact';
-import { getActions, withGlobal } from '../../../global';
+import { getActions, getGlobal, withGlobal } from '../../../global';
 
 import type { ApiAttachBot, ApiBotAppSettings, ApiUser } from '../../../api/types';
 import type { TabState } from '../../../global/types';
@@ -12,22 +12,27 @@ import type {
   WebAppInboundEvent,
   WebAppOutboundEvent,
 } from '../../../types/webapp';
+import type { ThemePalette } from '../../../util/theme';
 
 import { TME_LINK_PREFIX, VERIFY_AGE_MIN_DEFAULT } from '../../../config';
+import { getLuminance, mixColors } from '../../../lib/color';
 import { requestMeasure } from '../../../lib/fasterdom/fasterdom';
 import { convertToApiChatType, getUserFullName } from '../../../global/helpers';
 import { getWebAppKey } from '../../../global/helpers/bots';
 import {
   selectBotAppPermissions,
+  selectChatThemePalette,
+  selectIsWebAppDialogOpen,
   selectTabState,
   selectTheme,
   selectUser,
   selectUserFullInfo,
 } from '../../../global/selectors';
-import { IFRAME_ALLOW_ATTRIBUTES, WEB_APP_SANDBOX_ATTRIBUTES } from '../../../util/browser/iframe';
+import { WEB_APP_SANDBOX_ATTRIBUTES } from '../../../util/browser/iframe';
 import { getGeolocationStatus, IS_GEOLOCATION_SUPPORTED } from '../../../util/browser/windowEnvironment';
 import buildClassName from '../../../util/buildClassName';
 import buildStyle from '../../../util/buildStyle.ts';
+import { buildColorFromHex, buildHexFromColor } from '../../../util/colors';
 import download from '../../../util/download';
 import { isLiteralObject } from '../../../util/iteratees';
 import { extractCurrentThemeParams, FALLBACK_THEME_PARAMS, validateHexColor } from '../../../util/themeStyle';
@@ -45,6 +50,7 @@ import useSyncEffect from '../../../hooks/useSyncEffect';
 import useFullscreen, { checkIfFullscreen } from '../../../hooks/window/useFullscreen';
 import usePopupLimit from './hooks/usePopupLimit';
 import useWebAppFrame from './hooks/useWebAppFrame';
+import useWebAppMediaAccess from './hooks/useWebAppMediaAccess';
 
 import CustomEmoji from '../../common/CustomEmoji';
 import Icon from '../../common/icons/Icon';
@@ -86,10 +92,10 @@ type StateProps = {
   botAppSettings?: ApiBotAppSettings;
   attachBot?: ApiAttachBot;
   theme?: ThemeKey;
-  isPaymentModalOpen?: boolean;
-  paymentStatus?: TabState['payment']['status'];
+  themePalette: ThemePalette;
   modalState?: BrowserModalStateType;
   botAppPermissions?: BotAppPermissions;
+  isMediaAccessModalOpen?: boolean;
   verifyAgeMin?: number;
   verifyAgeBotUsername?: string;
 };
@@ -97,14 +103,16 @@ type StateProps = {
 const MAIN_BUTTON_ANIMATION_TIME = 250;
 const ANIMATION_WAIT = 400;
 const COLLAPSING_WAIT = 350;
-const POPUP_SEQUENTIAL_LIMIT = 3;
-const POPUP_RESET_DELAY = 2000; // 2s
+const POPUP_LIMIT = 3;
+const POPUP_LIMIT_TIMESPAN = 3000;
 const POPUP_TITLE_MAX_LENGTH = 64;
 const POPUP_MESSAGE_MAX_LENGTH = 256;
 const POPUP_BUTTON_TEXT_MAX_LENGTH = 64;
 const POPUP_MAX_BUTTONS = 3;
 const POPUP_BUTTON_TYPES = ['ok', 'close', 'cancel', 'default', 'destructive'];
 const APP_NAME_DISPLAY_DURATION = 3800;
+const PLACEHOLDER_LUMINANCE_THRESHOLD = 0.705;
+const PLACEHOLDER_TINT_WEIGHT = 0.05;
 const DEFAULT_BUTTON_TEXT: Record<string, RegularLangKey> = {
   ok: 'OK',
   cancel: 'Cancel',
@@ -118,13 +126,13 @@ const WebAppTab = ({
   webApp,
   bot,
   theme,
-  isPaymentModalOpen,
-  paymentStatus,
+  themePalette,
   isActive,
   isTransforming,
   modalState,
   isMultiTabSupported,
   botAppPermissions,
+  isMediaAccessModalOpen,
   botAppSettings,
   modalHeight,
   verifyAgeMin = VERIFY_AGE_MIN_DEFAULT,
@@ -138,16 +146,15 @@ const WebAppTab = ({
     sendWebViewData,
     toggleAttachBot,
     openTelegramLink,
-    setWebAppPaymentSlug,
     switchBotInline,
     sharePhoneWithBot,
     updateWebApp,
-    resetPaymentStatus,
     openChatWithInfo,
     showNotification,
     openEmojiStatusAccessModal,
     openLocationAccessModal,
     changeBrowserModalState,
+    shareStoryFromWebApp,
     closeBrowserModal,
     openPreparedInlineMessageModal,
     updateContentSettings,
@@ -165,10 +172,8 @@ const WebAppTab = ({
   const [isRequestingWriteAccess, setIsRequestingWriteAccess] = useState(false);
   const [clipboardRequestId, setClipboardRequestId] = useState<string>();
   const [requestedFileDownload, setRequestedFileDownload] = useState<{ url: string; fileName: string }>();
-  const [bottomBarColor, setBottomBarColor] = useState<string>();
-  const {
-    unlockPopupsAt, handlePopupOpened, handlePopupClosed,
-  } = usePopupLimit(POPUP_SEQUENTIAL_LIMIT, POPUP_RESET_DELAY);
+  const [bottomBarColorFromEvent, setBottomBarColorFromEvent] = useState<string>();
+  const { tryOpenPopup: tryOpenLimitedPopup, handlePopupClosed } = usePopupLimit(POPUP_LIMIT, POPUP_LIMIT_TIMESPAN);
 
   const containerRef = useRef<HTMLDivElement>();
 
@@ -179,6 +184,11 @@ const WebAppTab = ({
   const isFullscreenOwnerRef = useRef(false);
   const isFullscreen = modalState === 'fullScreen';
   const isMinimizedState = modalState === 'minimized';
+  const isInForeground = isActive && !isMinimizedState;
+
+  const tryOpenPopup = useLastCallback((isExclusive?: boolean) => (
+    Boolean(isInForeground) && !selectIsWebAppDialogOpen(getGlobal()) && tryOpenLimitedPopup(isExclusive)
+  ));
 
   const exitFullScreenCallback = useLastCallback(() => {
     setTimeout(() => {
@@ -228,11 +238,7 @@ const WebAppTab = ({
     requestMeasure(() => {
       setThemeParams(extractCurrentThemeParams());
     });
-  }, [theme]);
-
-  useEffect(() => {
-    setBottomBarColor(themeParams.secondary_bg_color);
-  }, [themeParams]);
+  }, []);
 
   const themeBackgroundColor = themeParams.bg_color;
   const [backgroundColorFromEvent, setBackgroundColorFromEvent] = useState<string>();
@@ -263,16 +269,41 @@ const WebAppTab = ({
   const isSimple = Boolean(buttonText);
 
   const {
-    reloadFrame, sendEvent, sendFullScreenChanged, sendViewport, sendSafeArea, sendTheme,
-  } = useWebAppFrame(frameRef, isOpen, isFullscreen, isSimple, handleEvent, webApp, markLoaded);
+    reloadFrame, forceReloadFrame, sendEvent, sendFullScreenChanged, sendViewport, sendSafeArea, sendTheme,
+  } = useWebAppFrame(
+    frameRef, isOpen, isFullscreen, isSimple, handleEvent, webApp, markLoaded, isInForeground, tryOpenPopup,
+  );
+
+  const {
+    allowAttribute, isReloadRequired: isMediaReloadRequired, handleMediaAccessEvent, markPermissionsApplied,
+  } = useWebAppMediaAccess(
+    sendEvent, forceReloadFrame, webApp, bot, botAppPermissions, isMediaAccessModalOpen, tryOpenPopup,
+  );
+
+  const handleReloadFrame = useLastCallback((frameUrl: string) => {
+    markPermissionsApplied();
+    reloadFrame(frameUrl);
+  });
+
+  const handleMediaReloadClick = useLastCallback(() => {
+    handleReloadFrame(url!);
+  });
+
+  // Any permission change replaces the object, so the panel shows again
+  const [mediaReloadDismissedFor, setMediaReloadDismissedFor] = useState<BotAppPermissions>();
+  const isMediaReloadPanelVisible = isMediaReloadRequired && mediaReloadDismissedFor !== botAppPermissions;
+
+  const handleMediaReloadDismiss = useLastCallback(() => {
+    setMediaReloadDismissedFor(botAppPermissions);
+  });
 
   useEffect(() => {
     if (isActive) registerSendEventCallback(sendEvent);
   }, [sendEvent, registerSendEventCallback, isActive]);
 
   useEffect(() => {
-    if (isActive) registerReloadFrameCallback(reloadFrame);
-  }, [reloadFrame, registerReloadFrameCallback, isActive]);
+    if (isActive) registerReloadFrameCallback(handleReloadFrame);
+  }, [handleReloadFrame, registerReloadFrameCallback, isActive]);
 
   function hasBottomButtonContent(text: string | undefined, iconCustomEmojiId?: string) {
     return Boolean(text?.trim().length || iconCustomEmojiId);
@@ -362,15 +393,17 @@ const WebAppTab = ({
   });
 
   const sendThemeCallback = useLastCallback(() => {
+    setThemeParams(extractCurrentThemeParams());
     sendTheme();
   });
 
-  // Notify view that theme changed
-  useSyncEffect(() => {
-    setTimeout(() => {
-      sendThemeCallback();
+  // Read the final colors after the theme transition
+  useEffect(() => {
+    const timeout = setTimeout(() => {
+      requestMeasure(sendThemeCallback);
     }, ANIMATION_WAIT);
-  }, [theme]);
+    return () => clearTimeout(timeout);
+  }, [themePalette, sendThemeCallback]);
 
   const setFullscreenCallback = useLastCallback(() => {
     if (!checkIfFullscreen() && isActive) {
@@ -432,24 +465,6 @@ const WebAppTab = ({
     }
   }, [modalState]);
 
-  useSyncEffect(([prevIsPaymentModalOpen]) => {
-    if (isPaymentModalOpen === prevIsPaymentModalOpen) return;
-    if (webApp?.slug && webAppKey && !isPaymentModalOpen && paymentStatus) {
-      sendEvent({
-        eventType: 'invoice_closed',
-        eventData: {
-          slug: webApp.slug,
-          status: paymentStatus,
-        },
-      });
-      setWebAppPaymentSlug({
-        key: webAppKey,
-        slug: undefined,
-      });
-      resetPaymentStatus();
-    }
-  }, [isPaymentModalOpen, paymentStatus, sendEvent, webApp?.slug, webAppKey]);
-
   const handleRemoveAttachBot = useLastCallback(() => {
     toggleAttachBot({
       botId: bot!.id,
@@ -481,12 +496,9 @@ const WebAppTab = ({
     });
   });
 
-  const handleRejectFileDownload = useLastCallback((shouldCloseActive?: boolean) => {
-    if (shouldCloseActive) {
-      setRequestedFileDownload(undefined);
-      handlePopupClosed();
-    }
-
+  const handleRejectFileDownload = useLastCallback(() => {
+    setRequestedFileDownload(undefined);
+    handlePopupClosed();
     sendEvent({
       eventType: 'file_download_requested',
       eventData: {
@@ -524,26 +536,29 @@ const WebAppTab = ({
     handlePopupClosed();
   });
 
-  async function handleRequestWriteAccess() {
-    if (!bot) return;
+  async function handleRequestWriteAccess(currentBot: ApiUser) {
+    // A rejected call must not keep holding the popup gate
     const canWrite = await callApi('fetchBotCanSendMessage', {
-      bot,
-    });
+      bot: currentBot,
+    }).catch(() => undefined);
 
     if (canWrite) {
+      handlePopupClosed();
       sendEvent({
         eventType: 'write_access_requested',
         eventData: {
           status: 'allowed',
         },
       });
+      return;
     }
-    setIsRequestingWriteAccess(!canWrite);
+    setIsRequestingWriteAccess(true);
   }
 
   const handleRejectClipboardText = useLastCallback(() => {
     if (!clipboardRequestId) return;
     setClipboardRequestId(undefined);
+    handlePopupClosed();
     sendEvent({
       eventType: 'clipboard_text_received',
       eventData: {
@@ -559,6 +574,7 @@ const WebAppTab = ({
     if (!reqId) return;
 
     setClipboardRequestId(undefined);
+    handlePopupClosed();
     window.navigator.clipboard.readText().then((clipboardText) => {
       sendEvent({
         eventType: 'clipboard_text_received',
@@ -584,20 +600,14 @@ const WebAppTab = ({
       bot: bot!,
       url: fileUrl,
       fileName,
-    });
+    }).catch(() => undefined);
 
     if (!canDownload) {
-      sendEvent({
-        eventType: 'file_download_requested',
-        eventData: {
-          status: 'cancelled',
-        },
-      });
+      handleRejectFileDownload();
       return;
     }
 
     setRequestedFileDownload({ url: fileUrl, fileName });
-    handlePopupOpened();
   }
 
   const handleDownloadFile = useLastCallback(() => {
@@ -639,6 +649,7 @@ const WebAppTab = ({
       setSecondaryButton(undefined);
       setRequestedFileDownload(undefined);
       setClipboardRequestId(undefined);
+      handlePopupClosed();
       updateCurrentWebApp({
         isSettingsButtonVisible: false,
         shouldConfirmClosing: false,
@@ -648,7 +659,7 @@ const WebAppTab = ({
       });
       markUnloaded();
     }
-  }, [isOpen]);
+  }, [isOpen, handlePopupClosed]);
 
   const handleOpenChat = useLastCallback(() => {
     openChatWithInfo({ id: bot!.id });
@@ -657,8 +668,10 @@ const WebAppTab = ({
   function handleEvent(event: WebAppInboundEvent) {
     const { eventType, eventData } = event;
 
+    handleMediaAccessEvent(event);
+
     if (eventType === 'web_app_request_fullscreen') {
-      if (!isActive) return;
+      if (!isInForeground) return;
 
       if (getIsWebAppsFullscreenSupported()) {
         changeBrowserModalState({ state: 'fullScreen' });
@@ -673,14 +686,25 @@ const WebAppTab = ({
     }
 
     if (eventType === 'web_app_exit_fullscreen') {
-      exitIfFullscreenCallback();
+      if (isActive && isFullscreen) handleCollapseClick();
     }
 
     if (eventType === 'web_app_open_tg_link') {
+      // A background tab must not navigate the client
+      if (!isInForeground || !tryOpenPopup(false)) return;
       changeBrowserModalState({ state: 'minimized' });
 
       const linkUrl = TME_LINK_PREFIX + eventData.path_full;
       openTelegramLink({ url: linkUrl, shouldIgnoreCache: eventData.force_request });
+    }
+
+    if (eventType === 'web_app_share_to_story') {
+      if (!isActive) return;
+
+      changeBrowserModalState({ state: 'minimized' });
+      shareStoryFromWebApp({
+        mediaUrl: eventData.media_url, text: eventData.text, widgetLink: eventData.widget_link,
+      });
     }
 
     if (eventType === 'web_app_setup_back_button') {
@@ -699,14 +723,14 @@ const WebAppTab = ({
     if (eventType === 'web_app_set_header_color') {
       const validColor = getValidHexColor(eventData.color);
       const key = eventData.color_key;
-      const fallback = key ? themeParams[key] : undefined;
+      const fallback = key === 'bg_color' || key === 'secondary_bg_color' ? themeParams[key] : undefined;
       const color = validColor || fallback;
       if (color) setHeaderColorFromEvent(color);
     }
 
     if (eventType === 'web_app_set_bottom_bar_color') {
       const color = getValidHexColor(eventData.color);
-      if (color) setBottomBarColor(color);
+      if (color) setBottomBarColorFromEvent(color);
     }
 
     if (eventType === 'web_app_data_send') {
@@ -770,17 +794,17 @@ const WebAppTab = ({
     if (eventType === 'web_app_open_popup') {
       if (!validatePopupParameters(eventData)) return;
 
-      if (popupParameters || isRequestingPhone || isRequestingWriteAccess
-        || unlockPopupsAt > Date.now()) {
-        handleAppPopupClose(undefined);
+      if (!tryOpenPopup()) {
+        // An open popup is still awaited; any other refusal is answered, so the SDK can open popups again
+        if (!popupParameters) sendEvent({ eventType: 'popup_closed', eventData: {} });
         return;
       }
 
       setPopupParameters(eventData);
-      handlePopupOpened();
     }
 
     if (eventType === 'web_app_switch_inline_query') {
+      if (!isInForeground) return;
       const filter = eventData.chat_types?.map(convertToApiChatType).filter(Boolean);
       const isSamePeer = !filter?.length;
 
@@ -795,23 +819,19 @@ const WebAppTab = ({
     }
 
     if (eventType === 'web_app_request_phone') {
-      if (popupParameters || isRequestingWriteAccess || unlockPopupsAt > Date.now()) {
-        handleRejectPhone();
-        return;
+      if (tryOpenPopup()) {
+        setIsRequestingPhone(true);
+      } else {
+        sendEvent({ eventType: 'phone_requested', eventData: { status: 'cancelled' } });
       }
-
-      setIsRequestingPhone(true);
-      handlePopupOpened();
     }
 
     if (eventType === 'web_app_request_write_access') {
-      if (popupParameters || isRequestingPhone || unlockPopupsAt > Date.now()) {
-        handleRejectWriteAccess();
-        return;
+      if (bot && tryOpenPopup()) {
+        handleRequestWriteAccess(bot);
+      } else {
+        sendEvent({ eventType: 'write_access_requested', eventData: { status: 'cancelled' } });
       }
-
-      handleRequestWriteAccess();
-      handlePopupOpened();
     }
 
     if (eventType === 'web_app_invoke_custom_method') {
@@ -820,21 +840,29 @@ const WebAppTab = ({
     }
 
     if (eventType === 'web_app_request_file_download') {
-      if (requestedFileDownload || unlockPopupsAt > Date.now()) {
-        handleRejectFileDownload();
-        return;
+      if (tryOpenPopup()) {
+        handleCheckDownloadFile(eventData.url, eventData.file_name);
+      } else {
+        sendEvent({ eventType: 'file_download_requested', eventData: { status: 'cancelled' } });
       }
-      handleCheckDownloadFile(eventData.url, eventData.file_name);
     }
 
     if (eventType === 'web_app_send_prepared_message') {
       if (!bot || !webAppKey) return;
+      if (!tryOpenPopup(false)) {
+        sendEvent({ eventType: 'prepared_message_failed', eventData: { error: 'USER_DECLINED' } });
+        return;
+      }
       const { id } = eventData;
       openPreparedInlineMessageModal({ botId: bot.id, messageId: id, webAppKey });
     }
 
     if (eventType === 'web_app_request_emoji_status_access') {
       if (!bot) return;
+      if (!tryOpenPopup(false)) {
+        sendEvent({ eventType: 'emoji_status_access_requested', eventData: { status: 'cancelled' } });
+        return;
+      }
       openEmojiStatusAccessModal({ bot, webAppKey });
     }
 
@@ -873,12 +901,11 @@ const WebAppTab = ({
               options: { withNodes: true, withMarkdown: true, renderTextFilters: ['br', 'links'] },
             } },
           );
-          handleAppPopupClose(undefined);
           return;
         }
 
         if (!isAccessRequested) {
-          if (bot && webAppKey) {
+          if (bot && webAppKey && tryOpenPopup(false)) {
             openLocationAccessModal({ bot, webAppKey });
           } else {
             sendLocationUnavailable();
@@ -898,11 +925,10 @@ const WebAppTab = ({
           sendLocationUnavailable();
           showNotification(
             { message: {
-              key: 'PermissionNoLocationPosition',
+              key: accessGranted ? 'ShareYouLocationUnable' : 'PermissionNoLocationPosition',
               options: { withNodes: true, withMarkdown: true, renderTextFilters: ['br', 'links'] },
             } },
           );
-          handleAppPopupClose(undefined);
           return;
         }
 
@@ -912,12 +938,19 @@ const WebAppTab = ({
       handleRequestLocation();
     }
 
-    if (eventType === 'web_app_open_location_settings') {
+    if (eventType === 'web_app_open_location_settings' || eventType === 'web_app_open_media_access_settings') {
       handleOpenChat();
     }
 
     if (eventType === 'web_app_read_text_from_clipboard') {
-      setClipboardRequestId(eventData.req_id);
+      // An empty ID would hold the gate with no dialog to release it
+      if (!eventData.req_id) return;
+      if (tryOpenPopup()) {
+        setClipboardRequestId(eventData.req_id);
+      } else {
+        // eslint-disable-next-line no-null/no-null
+        sendEvent({ eventType: 'clipboard_text_received', eventData: { req_id: eventData.req_id, data: null } });
+      }
     }
 
     if (eventType === 'web_app_verify_age') {
@@ -992,7 +1025,7 @@ const WebAppTab = ({
         clearTimeout(appNameDisplayTimeoutRef.current);
       }
 
-      appNameDisplayTimeoutRef.current = setTimeout(() => {
+      appNameDisplayTimeoutRef.current = window.setTimeout(() => {
         setShouldShowAppNameInFullscreen(false);
         appNameDisplayTimeoutRef.current = undefined;
       }, APP_NAME_DISPLAY_DURATION);
@@ -1017,18 +1050,18 @@ const WebAppTab = ({
     if (mainButtonFastTimeoutRef.current) clearTimeout(mainButtonFastTimeoutRef.current);
 
     if (isMainButtonVisible) {
-      mainButtonFastTimeoutRef.current = setTimeout(() => {
+      mainButtonFastTimeoutRef.current = window.setTimeout(() => {
         setShouldShowMainButton(true);
       }, 35);
       setShouldHideMainButton(false);
-      mainButtonChangeTimeoutRef.current = setTimeout(() => {
+      mainButtonChangeTimeoutRef.current = window.setTimeout(() => {
         setShouldDecreaseWebFrameSize(true);
       }, MAIN_BUTTON_ANIMATION_TIME);
     }
 
     if (!isMainButtonVisible) {
       setShouldShowMainButton(false);
-      mainButtonChangeTimeoutRef.current = setTimeout(() => {
+      mainButtonChangeTimeoutRef.current = window.setTimeout(() => {
         setShouldHideMainButton(true);
       }, MAIN_BUTTON_ANIMATION_TIME);
     }
@@ -1039,18 +1072,18 @@ const WebAppTab = ({
     if (secondaryButtonFastTimeoutRef.current) clearTimeout(secondaryButtonFastTimeoutRef.current);
 
     if (isSecondaryButtonVisible) {
-      secondaryButtonFastTimeoutRef.current = setTimeout(() => {
+      secondaryButtonFastTimeoutRef.current = window.setTimeout(() => {
         setShouldShowSecondaryButton(true);
       }, 35);
       setShouldHideSecondaryButton(false);
-      secondaryButtonChangeTimeoutRef.current = setTimeout(() => {
+      secondaryButtonChangeTimeoutRef.current = window.setTimeout(() => {
         setShouldDecreaseWebFrameSize(true);
       }, MAIN_BUTTON_ANIMATION_TIME);
     }
 
     if (!isSecondaryButtonVisible) {
       setShouldShowSecondaryButton(false);
-      secondaryButtonChangeTimeoutRef.current = setTimeout(() => {
+      secondaryButtonChangeTimeoutRef.current = window.setTimeout(() => {
         setShouldHideSecondaryButton(true);
       }, MAIN_BUTTON_ANIMATION_TIME);
     }
@@ -1081,7 +1114,12 @@ const WebAppTab = ({
   });
 
   const handleCollapseClick = useLastCallback(() => {
-    exitIfFullscreenCallback();
+    if (checkIfFullscreen()) {
+      exitIfFullscreenCallback();
+    } else {
+      // Pseudo-fullscreen: no browser fullscreen to exit, so its exit callback never fires
+      changeBrowserModalState({ state: 'maximized' });
+    }
   });
 
   const handleShowContextMenu = useLastCallback((e: React.MouseEvent) => {
@@ -1179,29 +1217,43 @@ const WebAppTab = ({
     );
   }
 
-  function renderDefaultPlaceholder() {
-    const className = buildClassName(styles.loadingPlaceholder, styles.defaultPlaceholderGrid, isLoaded && styles.hide);
-    return (
-      <div className={className}>
-        <div className={styles.placeholderSquare} />
-        <div className={styles.placeholderSquare} />
-        <div className={styles.placeholderSquare} />
-        <div className={styles.placeholderSquare} />
-      </div>
-    );
-  }
-
   function renderPlaceholder() {
+    const placeholderBackgroundColor = backgroundColorFromEvent || backgroundColorFromSettings;
+    let color = 'var(--color-web-app-placeholder)';
+    if (placeholderBackgroundColor) {
+      const background = buildColorFromHex(placeholderBackgroundColor);
+      const isLight = getLuminance(background) > PLACEHOLDER_LUMINANCE_THRESHOLD;
+      color = buildHexFromColor(mixColors(
+        background,
+        buildColorFromHex(isLight ? '#000000' : '#ffffff'),
+        PLACEHOLDER_TINT_WEIGHT,
+        { space: 'srgb' },
+      ));
+    }
+
     if (!placeholderPath) {
-      return renderDefaultPlaceholder();
+      return renderDefaultPlaceholder(color);
     }
     return (
       <svg
         className={buildClassName(styles.loadingPlaceholder, isLoaded && styles.hide)}
         viewBox="0 0 512 512"
+        style={`color: ${color}`}
       >
         <path className={styles.placeholderPath} d={placeholderPath} />
       </svg>
+    );
+  }
+
+  function renderDefaultPlaceholder(color: string) {
+    const className = buildClassName(styles.loadingPlaceholder, styles.defaultPlaceholderGrid, isLoaded && styles.hide);
+    return (
+      <div className={className} style={`color: ${color}`}>
+        <div className={styles.placeholderSquare} />
+        <div className={styles.placeholderSquare} />
+        <div className={styles.placeholderSquare} />
+        <div className={styles.placeholderSquare} />
+      </div>
     );
   }
 
@@ -1242,6 +1294,23 @@ const WebAppTab = ({
     >
       {isFullscreen && getIsWebAppsFullscreenSupported() && renderFullscreenHeaderPanel()}
       {!isMinimizedState && renderPlaceholder()}
+      {isMediaReloadPanelVisible && !isMinimizedState && (
+        <div className={buildClassName(styles.mediaReloadPanel, isFullscreen && styles.mediaReloadPanelFullscreen)}>
+          <Button
+            round
+            size="tiny"
+            color="translucent"
+            ariaLabel={lang('Close')}
+            onClick={handleMediaReloadDismiss}
+          >
+            <Icon name="close" />
+          </Button>
+          <span className={styles.mediaReloadText}>{lang('WebAppMediaReloadText')}</span>
+          <Button size="tiny" fluid onClick={handleMediaReloadClick}>
+            {lang('WebAppMediaReloadButton')}
+          </Button>
+        </div>
+      )}
       <iframe
         className={buildClassName(
           styles.frame,
@@ -1252,13 +1321,13 @@ const WebAppTab = ({
         src={url}
         title={lang('AriaMiniApp', { bot: bot?.firstName })}
         sandbox={WEB_APP_SANDBOX_ATTRIBUTES}
-        allow={IFRAME_ALLOW_ATTRIBUTES}
+        allow={allowAttribute}
         allowFullScreen
         ref={frameRef}
       />
       {!isMinimizedState && (
         <div
-          style={`background-color: ${bottomBarColor};`}
+          style={`background-color: ${bottomBarColorFromEvent || themeParams.secondary_bg_color};`}
           className={buildClassName(
             styles.buttonsContainer,
             renderingSecondaryButton?.position === 'left' && styles.leftToRight,
@@ -1344,10 +1413,10 @@ const WebAppTab = ({
         onClose={handleRejectPhone}
         title={lang('ShareYouPhoneNumberTitle')}
         textParts={lang(
-          'AreYouSureShareMyContactInfoBot',
-          undefined,
-          { withNodes: true, withMarkdown: true, renderTextFilters: ['br'],
-          })}
+          'BotSharePhoneDescription',
+          { bot: getUserFullName(lang, bot) },
+          { withNodes: true, withMarkdown: true, renderTextFilters: ['br'] },
+        )}
         confirmHandler={handleAcceptPhone}
         confirmLabel={lang('ContactShare')}
       />
@@ -1355,7 +1424,11 @@ const WebAppTab = ({
         isOpen={isRequestingWriteAccess}
         onClose={handleRejectWriteAccess}
         title={lang('BotAllowWriteTitle')}
-        text={lang('BotAllowWrite')}
+        textParts={lang(
+          'BotAllowWriteDescription',
+          { bot: getUserFullName(lang, bot) },
+          { withNodes: true, withMarkdown: true },
+        )}
         confirmHandler={handleAcceptWriteAccess}
         confirmLabel={lang('BotAllowWriteConfirm')}
       />
@@ -1440,21 +1513,18 @@ export default memo(withGlobal<OwnProps>(
     const currentUser = global.currentUserId ? selectUser(global, global.currentUserId) : undefined;
     const theme = selectTheme(global);
     const tabState = selectTabState(global);
-    const { isPaymentModalOpen, status: regularPaymentStatus } = tabState.payment;
-    const { status: starsPaymentStatus, inputInvoice: starsInputInvoice } = tabState.starsPayment;
-    const botAppPermissions = bot ? selectBotAppPermissions(global, bot.id) : undefined;
-
-    const paymentStatus = starsPaymentStatus || regularPaymentStatus;
+    const botAppPermissions = botId ? selectBotAppPermissions(global, botId) : undefined;
+    const isMediaAccessModalOpen = Boolean(webApp) && tabState.mediaAccessModal?.webAppKey === getWebAppKey(webApp);
 
     return {
       attachBot,
       bot,
       currentUser,
       theme,
-      isPaymentModalOpen: isPaymentModalOpen || Boolean(starsInputInvoice),
-      paymentStatus,
+      themePalette: selectChatThemePalette(global),
       modalState,
       botAppPermissions,
+      isMediaAccessModalOpen,
       botAppSettings,
       verifyAgeMin,
       verifyAgeBotUsername,

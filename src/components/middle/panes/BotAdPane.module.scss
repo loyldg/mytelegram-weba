@@ -26,9 +26,13 @@
 
   color: var(--color-text);
 
-  transition: background-color 0.2s;
+  transition: background-color var(--message-color-transition-duration, 0.2s);
   &:hover {
-    background-color: var(--color-background-selected);
+    background-color: var(--color-interactive-element-hover);
+
+    @include mixins.without-glass {
+      background-color: var(--color-background-selected);
+    }
   }
 }
 

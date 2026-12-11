@@ -8,6 +8,7 @@ import { buildApiBotApp } from './bots';
 import { buildApiFormattedText, buildApiPhoto } from './common';
 import { buildApiStarGift } from './gifts';
 import { buildPollAnswer, buildTodoItem } from './messageContent';
+import { buildApiWallpaper } from './misc';
 import { buildApiCurrencyAmount } from './payments';
 import { buildApiPeerId, getApiChatIdFromMtpPeer } from './peers';
 import { buildApiBirthday } from './users';
@@ -136,6 +137,33 @@ export function buildApiMessageAction(action: GramJs.TypeMessageAction): ApiMess
       autoSettingFromId: autoSettingFrom?.toString(),
     };
   }
+  if (action instanceof GramJs.MessageActionSetChatTheme) {
+    const { theme } = action;
+    if (theme instanceof GramJs.ChatTheme) {
+      return {
+        mediaType: 'action',
+        type: 'setChatTheme',
+        emoticon: theme.emoticon || undefined,
+      };
+    }
+    const { gift } = theme;
+    if (!(gift instanceof GramJs.StarGiftUnique)) return UNSUPPORTED_ACTION;
+
+    return {
+      mediaType: 'action',
+      type: 'setChatTheme',
+      gift: { title: gift.title, number: gift.num },
+    };
+  }
+  if (action instanceof GramJs.MessageActionSetChatWallPaper) {
+    return {
+      mediaType: 'action',
+      type: 'setChatWallpaper',
+      isSame: action.same,
+      isForBoth: action.forBoth,
+      wallpaper: !action.same ? buildApiWallpaper(action.wallpaper) : undefined,
+    };
+  }
   if (action instanceof GramJs.MessageActionGameScore) {
     const { gameId, score } = action;
     return {
@@ -212,6 +240,13 @@ export function buildApiMessageAction(action: GramJs.TypeMessageAction): ApiMess
       mediaType: 'action',
       type: 'managedBotCreated',
       botId: buildApiPeerId(action.botId, 'user'),
+    };
+  }
+  if (action instanceof GramJs.MessageActionBotInvite) {
+    return {
+      mediaType: 'action',
+      type: 'botInvite',
+      inviterId: buildApiPeerId(action.inviterId, 'user'),
     };
   }
   if (action instanceof GramJs.MessageActionBoostApply) {
@@ -438,7 +473,7 @@ export function buildApiMessageAction(action: GramJs.TypeMessageAction): ApiMess
 
   if (action instanceof GramJs.MessageActionGramTransfer) {
     const {
-      amount, peerAddress, transactionId, comment, commentEncrypted,
+      amount, peerAddress, transactionId, comment, commentEncrypted, onrampProviderName,
     } = action;
 
     // With the flag set, `comment` holds the base64 payload
@@ -449,6 +484,7 @@ export function buildApiMessageAction(action: GramJs.TypeMessageAction): ApiMess
       amount: getBigIntAbs(amount),
       peerAddress,
       transactionId,
+      onrampProviderName,
       comment: commentEncrypted ? undefined : comment,
       encryptedComment: commentEncrypted ? comment : undefined,
     };
@@ -506,7 +542,7 @@ export function buildApiMessageAction(action: GramJs.TypeMessageAction): ApiMess
   if (action instanceof GramJs.MessageActionStarGiftUnique) {
     const {
       upgrade, transferred, saved, refunded, gift, canExportAt, transferStars, fromId, peer, savedId,
-      resaleAmount, prepaidUpgrade, dropOriginalDetailsStars, fromOffer, canCraftAt, nameHidden, message,
+      resaleAmount, prepaidUpgrade, dropOriginalDetailsStars, fromOffer, assigned, canCraftAt, nameHidden, message,
     } = action;
 
     const starGift = buildApiStarGift(gift);
@@ -523,6 +559,7 @@ export function buildApiMessageAction(action: GramJs.TypeMessageAction): ApiMess
       isRefunded: refunded,
       isPrepaidUpgrade: prepaidUpgrade,
       isFromOffer: fromOffer,
+      isAssigned: assigned,
       gift: starGift,
       canExportAt,
       transferStars: toJSNumber(transferStars),
@@ -556,6 +593,12 @@ export function buildApiMessageAction(action: GramJs.TypeMessageAction): ApiMess
       type: 'paidMessagesRefunded',
       stars: toJSNumber(stars),
       count,
+    };
+  }
+  if (action instanceof GramJs.MessageActionNoPaidMessagesTokenUsed) {
+    return {
+      mediaType: 'action',
+      type: 'noPaidMessagesTokenUsed',
     };
   }
   if (action instanceof GramJs.MessageActionSuggestedPostApproval) {
@@ -657,6 +700,30 @@ export function buildApiMessageAction(action: GramJs.TypeMessageAction): ApiMess
       isExpired: expired,
       gift: starGift,
       price: buildApiCurrencyAmount(price),
+    };
+  }
+  if (action instanceof GramJs.MessageActionStarGiftOnchainOffer) {
+    const starGift = buildApiStarGift(action.gift);
+    if (starGift.type !== 'starGiftUnique') return UNSUPPORTED_ACTION;
+
+    return {
+      mediaType: 'action',
+      type: 'starGiftOnchainOffer',
+      offerId: action.offerId.toString(),
+      gift: starGift,
+      amount: action.amount,
+      feeBps: action.feeBps,
+      expiresAt: action.expiresAt,
+      offerAddress: action.offerAddress,
+      isBuyer: action.buyer,
+      isAccepted: action.accepted,
+      isSettled: action.settled,
+      isDeclined: action.declined,
+      isCancelled: action.cancelled,
+      isExpired: action.expired,
+      isCancelling: action.cancelling,
+      buyerRefund: action.buyerRefund,
+      fine: action.fine,
     };
   }
   if (action instanceof GramJs.MessageActionNewCreatorPending) {

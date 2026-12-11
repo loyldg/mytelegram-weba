@@ -1,11 +1,30 @@
 import type {
-  ApiTonConnectError, ApiWalletCollectible, ApiWalletTransaction, ApiWalletTransactionPeer, DecryptWalletCommentError,
-  ReplaceWalletError, SendTonTransferError, WalletBackupError,
+  ApiStarGiftUnique, ApiTonConnectError, ApiWalletCardSticker, ApiWalletCollectible, ApiWalletGaslessInfo,
+  ApiWalletGiftSale, ApiWalletTransaction, ApiWalletTransactionPeer,
+  DecryptWalletCommentError, ReplaceWalletError, SendTonTransferError, WalletBackupError,
 } from '../../api/types';
 import type { RegularLangKey } from '../../types/language';
-import type { TabState } from '../types';
+import type { RegularLangFnParameters } from '../../util/localization';
+import type { GiftWalletOperation, TabState } from '../types';
 
+import { TON_CURRENCY_CODE } from '../../config';
 import { toNonBounceableAddress } from '../../lib/ton/address';
+import { WALLET_CARD_STICKERS_LIMIT } from '../../limits';
+
+export type WalletCardLayout = {
+  stickers?: ApiWalletCardSticker[];
+  backgroundAddress?: string;
+};
+
+// As in the iOS app, positions closer than this are the same, so an edit back to the saved card is not saved again
+const CARD_LAYOUT_TOLERANCE = 1e-6;
+const CARD_COORDINATE_KEYS = ['x', 'y', 'width', 'height', 'rotation', 'radius'] as const;
+
+export const WALLET_STICKER_LIMIT_MESSAGE = {
+  key: 'WalletStickerLimitError',
+  variables: { count: WALLET_CARD_STICKERS_LIMIT },
+  options: { pluralValue: WALLET_CARD_STICKERS_LIMIT },
+} satisfies RegularLangFnParameters;
 
 export type WalletFlowError = SendTonTransferError | WalletBackupError | DecryptWalletCommentError | ReplaceWalletError
   | ApiTonConnectError;
@@ -26,8 +45,47 @@ export function getIsWalletTransferSubmitted(walletTransfer?: TabState['walletTr
   return walletTransfer?.status === 'pending' || walletTransfer?.status === 'queued';
 }
 
-export function getHasPendingWalletTransfer(transactions: ApiWalletTransaction[] | undefined, localMessageId: number) {
-  return Boolean(transactions?.some((item) => item.isPending && item.localMessageId === localMessageId));
+export function getPendingWalletTransfer(transactions: ApiWalletTransaction[] | undefined, localMessageId: number) {
+  return transactions?.find((item) => item.isPending && item.localMessageId === localMessageId);
+}
+
+// A confirmed transfer takes over the `localId` of its pending row, while a row that expires or goes with the wallet
+// leaves nothing behind
+export function getIsWalletTransferConfirmed(transactions: ApiWalletTransaction[] | undefined, localId: string) {
+  return Boolean(transactions?.some((item) => item.localId === localId && !item.isPending && !item.isFailed));
+}
+
+// The collectibles whose transfers were pending in `previous` and are confirmed in `current`. A transfer to the own
+// wallet keeps its collectible.
+export function getSentCollectibleAddresses(
+  previous: ApiWalletTransaction[] | undefined, current: ApiWalletTransaction[] | undefined, ownAddress: string,
+) {
+  const ownKey = toNonBounceableAddress(ownAddress);
+
+  return (previous || [])
+    .filter(({
+      isPending, localId, collectible, peer,
+    }) => (
+      isPending && collectible && localId && getIsWalletTransferConfirmed(current, localId)
+      && !('address' in peer && toNonBounceableAddress(peer.address) === ownKey)
+    ))
+    .map(({ collectible }) => collectible!.address);
+}
+
+export function getAreWalletCardLayoutsEqual(first?: WalletCardLayout, second?: WalletCardLayout) {
+  if (first?.backgroundAddress !== second?.backgroundAddress) return false;
+
+  const firstStickers = first?.stickers || [];
+  const secondStickers = second?.stickers || [];
+  if (firstStickers.length !== secondStickers.length) return false;
+
+  return firstStickers.every(({ address, coordinates }, i) => {
+    const other = secondStickers[i];
+
+    return address === other.address && CARD_COORDINATE_KEYS.every((key) => (
+      Math.abs((coordinates[key] ?? 0) - (other.coordinates[key] ?? 0)) < CARD_LAYOUT_TOLERANCE
+    ));
+  });
 }
 
 // Hides items whose transfer is still pending, so the user cannot send them again. The toncenter list of owners is
@@ -60,10 +118,44 @@ export function getWalletPeerId(peer: ApiWalletTransactionPeer) {
   return undefined;
 }
 
+// The provider arrives in lower case
+export function formatWalletProviderName(providerName: string) {
+  return providerName.charAt(0).toUpperCase() + providerName.slice(1);
+}
+
 export function getWalletGiftMoveKey({ peer, isIncoming }: ApiWalletTransaction): RegularLangKey | undefined {
   if (peer.type !== 'telegramGift' || !peer.isOwnProfile) return undefined;
 
   return isIncoming ? 'WalletTransactionMovedFromProfile' : 'WalletTransactionMovedToProfile';
+}
+
+export function getIsWalletGiftDepositConfirmed({ peer, isIncoming, isPending, isFailed }: ApiWalletTransaction) {
+  return !isIncoming && !isPending && !isFailed && peer.type === 'telegramGift' && Boolean(peer.isOwnProfile);
+}
+
+// A lot of the on-chain market, as the Android app tells it apart from a sale inside Telegram
+export function getIsGiftOfferOperation(operation?: GiftWalletOperation) {
+  return operation === 'offer' || operation === 'acceptOffer' || operation === 'cancelOffer';
+}
+
+export function getIsOnchainGiftLot(gift: ApiStarGiftUnique) {
+  return Boolean(gift.resellPrice?.length && (gift.isOnchainSale || gift.isFixedSale));
+}
+
+// The server already shows the gift on sale at the new price, or not on sale when `price` is not set
+export function getIsGiftSaleSettled(gift: ApiStarGiftUnique, price?: bigint) {
+  if (!getIsOnchainGiftLot(gift)) return price === undefined;
+
+  return gift.resellPrice!.some((item) => item.currency === TON_CURRENCY_CODE && item.amount === price);
+}
+
+// As in the Android app, the relayer pays for a sale while the free daily limit lasts, if it did not refuse this sale
+// before
+export function getIsWalletGiftSaleGasless(
+  gaslessInfo: ApiWalletGaslessInfo | undefined, sale: ApiWalletGiftSale, isRefused?: boolean,
+) {
+  return Boolean(!isRefused && gaslessInfo?.isAvailable && gaslessInfo.left > 0
+    && gaslessInfo.relayerAddress && (sale.gaslessMessages || sale.isGaslessAvailable));
 }
 
 export const WALLET_ERROR_LANG_KEYS: Record<WalletFlowError, RegularLangKey> = {
@@ -85,6 +177,8 @@ export const WALLET_ERROR_LANG_KEYS: Record<WalletFlowError, RegularLangKey> = {
   INSUFFICIENT_FUNDS: 'WalletSendInsufficientFunds',
   UNSUPPORTED_WALLET: 'WalletUnsupportedWallet',
   SEND_FAILED: 'WalletSendError',
+  GIFT_PRICE_CHANGED: 'GiftOnchainErrorPriceChanged',
+  SEND_UNCERTAIN: 'WalletSendPending',
   WALLET_CHANGED: 'WalletSendWalletChanged',
   NFT_NOT_OWNED: 'WalletCollectibleNotOwned',
   NFT_ON_SALE: 'WalletCollectibleOnSale',

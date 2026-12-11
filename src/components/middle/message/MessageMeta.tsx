@@ -13,7 +13,7 @@ import {
 } from '../../../util/localization/dateFormat';
 import { formatStarsAsIcon } from '../../../util/localization/format';
 import { getRepeatPeriodText } from '../../../util/scheduledMessages';
-import { formatIntegerCompact } from '../../../util/textFormat';
+import { formatIntegerCompact } from '../../../util/text/textFormat';
 import renderText from '../../common/helpers/renderText';
 
 import useFlag from '../../../hooks/useFlag';
@@ -170,6 +170,7 @@ const MessageMeta = ({
       dir={lang.isRtl ? 'rtl' : 'ltr'}
       onClick={onClick}
       data-ignore-on-paste
+      data-testid="message-meta"
     >
       {effectEmoji && (
         <span className="message-effect-icon" onClick={onEffectClick}>
@@ -181,7 +182,7 @@ const MessageMeta = ({
       )}
       {Boolean(message.viewsCount) && (
         <>
-          <span className="message-views" title={viewsTitle}>
+          <span className="message-views" title={viewsTitle} data-testid="message-views">
             {formatIntegerCompact(lang, message.viewsCount)}
           </span>
           <Icon name="eye" />

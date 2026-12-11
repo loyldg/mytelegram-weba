@@ -3,7 +3,7 @@ import {
 } from '../../../lib/teact/teact';
 import { getActions, withGlobal } from '../../../global';
 
-import type { ApiPhoto, ApiUser } from '../../../api/types';
+import type { ApiAvatarUpload, ApiPhoto, ApiUser } from '../../../api/types';
 import { ManagementProgress } from '../../../types';
 
 import { MUTE_INDEFINITE_TIMESTAMP, SERVICE_NOTIFICATIONS_USER_ID, UNMUTE_TIMESTAMP } from '../../../config';
@@ -22,19 +22,22 @@ import { DEFAULT_MAX_NOTE_LENGTH } from '../../../limits';
 import useFlag from '../../../hooks/useFlag';
 import useHistoryBack from '../../../hooks/useHistoryBack';
 import useLang from '../../../hooks/useLang';
+import useLastCallback from '../../../hooks/useLastCallback';
 
 import Avatar from '../../common/Avatar';
 import PrivateChatInfo from '../../common/PrivateChatInfo';
+import CheckboxRow from '../../gili/layout/CheckboxRow';
 import Island, { IslandDescription } from '../../gili/layout/Island';
+import Row, { RowDividerInset, RowIcon } from '../../gili/layout/Row';
 import Checkbox from '../../ui/Checkbox';
 import ConfirmDialog from '../../ui/ConfirmDialog';
 import FloatingActionButton from '../../ui/FloatingActionButton';
 import InputText from '../../ui/InputText';
-import ListItem from '../../ui/ListItem';
 import SelectAvatar from '../../ui/SelectAvatar';
 import TextArea from '../../ui/TextArea';
 
 import './Management.scss';
+import styles from './ManageUser.module.scss';
 
 type OwnProps = {
   userId: string;
@@ -212,14 +215,24 @@ const ManageUser = ({
     uploadContactProfilePhoto({ userId });
   }, [closeResetPersonalPhotoDialog, uploadContactProfilePhoto, userId]);
 
-  const handleSelectAvatar = useCallback((file: File) => {
+  const handleSelectAvatar = useCallback((photo: ApiAvatarUpload) => {
     markProfileFieldsTouched();
-    uploadContactProfilePhoto({ userId, file, isSuggest: isSuggestRef.current });
+    uploadContactProfilePhoto({ userId, photo, isSuggest: isSuggestRef.current });
   }, [uploadContactProfilePhoto, userId]);
 
   const handleSuggestBirthday = useCallback(() => {
     openBirthdaySetupModal({ suggestForUserId: userId });
   }, [openBirthdaySetupModal, userId]);
+
+  const handleNameKeyDown = useLastCallback((e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.key !== 'Enter' || e.isComposing || !isProfileFieldsTouched
+      || progress === ManagementProgress.InProgress) {
+      return;
+    }
+
+    e.preventDefault();
+    handleProfileSave();
+  });
 
   if (!user) {
     return undefined;
@@ -247,6 +260,7 @@ const ManageUser = ({
               id="user-first-name"
               label={lang('UserInfoFirstNamePlaceholder')}
               onChange={handleFirstNameChange}
+              onKeyDown={handleNameKeyDown}
               value={firstName}
               error={error === ERROR_FIRST_NAME_MISSING ? lang(ERROR_FIRST_NAME_MISSING) : undefined}
             />
@@ -255,6 +269,7 @@ const ManageUser = ({
               id="user-last-name"
               label={lang('UserInfoLastNamePlaceholder')}
               onChange={handleLastNameChange}
+              onKeyDown={handleNameKeyDown}
               value={lastName}
             />
             <TextArea
@@ -271,40 +286,52 @@ const ManageUser = ({
         </Island>
         <IslandDescription dir="auto">{lang('EditUserNoteHint')}</IslandDescription>
         <Island>
-          <div className="ListItem narrow">
+          <CheckboxRow dividerInset={RowDividerInset.WideCompact}>
             <Checkbox
               checked={isNotificationsEnabled}
               label={lang('Notifications')}
               subLabel={lang(isNotificationsEnabled ? 'UserInfoNotificationsEnabled' : 'UserInfoNotificationsDisabled')}
               onChange={handleNotificationChange}
             />
-          </div>
+          </CheckboxRow>
         </Island>
         {canSetPersonalPhoto && (
           <>
             <Island>
-              <ListItem icon="camera-add" ripple onClick={handleSuggestPhoto}>
-                <span className="list-item-ellipsis">{lang('UserInfoSuggestPhoto', { user: user.firstName })}</span>
-              </ListItem>
-              <ListItem icon="camera-add" ripple onClick={handleSetPersonalPhoto}>
-                <span className="list-item-ellipsis">{lang('UserInfoSetCustomPhoto', { user: user.firstName })}</span>
-              </ListItem>
+              <Row
+                before={<RowIcon name="camera-add" />}
+                title={lang('UserInfoSuggestPhoto', { user: user.firstName })}
+                titleClassName={styles.photoActionTitle}
+                dividerInset={RowDividerInset.IconRegular}
+                ripple
+                onClick={handleSuggestPhoto}
+              />
+              <Row
+                before={<RowIcon name="camera-add" />}
+                title={lang('UserInfoSetCustomPhoto', { user: user.firstName })}
+                titleClassName={styles.photoActionTitle}
+                dividerInset={RowDividerInset.IconRegular}
+                ripple
+                onClick={handleSetPersonalPhoto}
+              />
               {personalPhoto && (
-                <ListItem
-                  leftElement={(
-                    <Avatar
-                      photo={notPersonalPhoto}
-                      noPersonalPhoto
-                      peer={user}
-                      size="mini"
-                      className="personal-photo"
-                    />
+                <Row
+                  before={(
+                    <RowIcon>
+                      <Avatar
+                        photo={notPersonalPhoto}
+                        noPersonalPhoto
+                        peer={user}
+                        size="mini"
+                        className="personal-photo"
+                      />
+                    </RowIcon>
                   )}
+                  title={lang('UserInfoResetCustomPhoto')}
+                  dividerInset={RowDividerInset.WideRegular}
                   ripple
                   onClick={openResetPersonalPhotoDialog}
-                >
-                  {lang('UserInfoResetCustomPhoto')}
-                </ListItem>
+                />
               )}
             </Island>
             <IslandDescription dir="auto">
@@ -314,15 +341,24 @@ const ManageUser = ({
         )}
         {canSuggestBirthday && (
           <Island>
-            <ListItem icon="gift" ripple onClick={handleSuggestBirthday}>
-              {lang('BirthdaySuggest')}
-            </ListItem>
+            <Row
+              before={<RowIcon name="gift" />}
+              title={lang('BirthdaySuggest')}
+              dividerInset={RowDividerInset.IconRegular}
+              ripple
+              onClick={handleSuggestBirthday}
+            />
           </Island>
         )}
         <Island>
-          <ListItem icon="delete" ripple destructive onClick={openDeleteDialog}>
-            {lang('DeleteContact')}
-          </ListItem>
+          <Row
+            before={<RowIcon name="delete" />}
+            title={lang('DeleteContact')}
+            dividerInset={RowDividerInset.IconRegular}
+            tone="destructive"
+            ripple
+            onClick={openDeleteDialog}
+          />
         </Island>
       </div>
       <FloatingActionButton

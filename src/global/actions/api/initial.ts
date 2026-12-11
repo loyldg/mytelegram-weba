@@ -19,11 +19,11 @@ import { getCurrentTabId } from '../../../util/establishMultitabRole';
 import {
   ACCOUNT_SLOT, getAccountsInfo, getAccountSlotUrl, getFirstLoggedInAccountSlot,
 } from '../../../util/multiaccount';
-import { unsubscribe } from '../../../util/notifications';
 import {
   clearPasscodeStore, removeGlobalsVaultForSlot, removeWalletVaultSecrets, requestPasscodeStateLock,
 } from '../../../util/passcode';
 import { broadcastPasscodeReset } from '../../../util/passcode/channel';
+import { unregisterPushAccount } from '../../../util/pushNotifications';
 import {
   consumeInvalidWebLogin, getPendingWebLogin, resetInitialLocationHash, resetLocationHash,
 } from '../../../util/routing';
@@ -36,7 +36,9 @@ import {
   loadStoredSession,
   storeSession,
 } from '../../../util/sessions';
-import { clearWallpaperBlobs } from '../../../util/wallpaperStorage';
+import { clearPlaintextStoryRecords, clearStoryRecords } from '../../../util/storyDrafts';
+import { cancelAllStoryUploads } from '../../../util/storyUploadQueue';
+import { clearWallpaperBlobs } from '../../../util/wallpaper/storage';
 import { interruptWebLogin, rejectWebLogin, resolveWebLogin } from '../../../util/webLogin';
 import { webLoginHandoffPromise } from '../../../util/webLoginHandoff';
 import { forceWebsync } from '../../../util/websync';
@@ -171,14 +173,14 @@ addActionHandler('loginWithPasskey', async (global, actions, payload): Promise<v
 
 addActionHandler('uploadProfilePhoto', async (global, actions, payload): Promise<void> => {
   const {
-    file, isFallback, isVideo, videoTs, bot,
+    photo, isFallback, bot,
     tabId = getCurrentTabId(),
   } = payload;
 
   global = updateManagementProgress(global, ManagementProgress.InProgress, tabId);
   setGlobal(global);
 
-  const result = await callApi('uploadProfilePhoto', file, isFallback, isVideo, videoTs, bot);
+  const result = await callApi('uploadProfilePhoto', { photo, isFallback, bot });
   if (!result) return;
 
   global = getGlobal();
@@ -239,7 +241,7 @@ addActionHandler('signOut', async (global, actions, payload): Promise<void> => {
   try {
     resetInitialLocationHash();
     resetLocationHash();
-    await unsubscribe();
+    await unregisterPushAccount();
     await Promise.race([callApi('destroy'), pause(API_DESTROY_TIMEOUT_MS)]);
     await forceWebsync(false);
   } catch (err) {
@@ -267,11 +269,15 @@ addActionHandler('requestChannelDifference', (global, actions, payload): ActionR
 });
 
 addActionHandler('reset', async (global, actions): Promise<void> => {
+  cancelAllStoryUploads();
+  global = { ...global, messageWidgetStorage: {} };
+  setGlobal(global);
   void cacheApi.clear(MEDIA_CACHE_NAME);
   void cacheApi.clear(MEDIA_CACHE_NAME_AVATARS);
   void cacheApi.clear(MEDIA_PROGRESSIVE_CACHE_NAME);
 
   const hasAccounts = await resetStorage();
+  await unregisterPushAccount().catch(() => undefined);
   if (hasAccounts) {
     destroySharedStatePort();
   } else {
@@ -282,6 +288,7 @@ addActionHandler('reset', async (global, actions): Promise<void> => {
     await clearPasscodeStore();
     localStorage.removeItem(IS_SCREEN_LOCKED_CACHE_KEY);
     await clearWallpaperBlobs();
+    await clearPlaintextStoryRecords().catch(() => undefined);
   }
 
   updateAppBadge(0);
@@ -307,6 +314,7 @@ function resetStorage() {
     clearGlobalsVaultPromise,
     removeWalletVaultSecrets(ACCOUNT_SLOT),
     removeGlobalFromCache(),
+    clearStoryRecords(),
   ]).then(async () => {
     const hasAccounts = Boolean(Object.values(getAccountsInfo()).length);
     if (!hasAccounts) await removeSharedStateFromCache();
@@ -345,27 +353,9 @@ addActionHandler('loadNearestCountry', async (global): Promise<void> => {
   setGlobal(global);
 });
 
-addActionHandler('setDeviceToken', (global, actions, payload): ActionReturnType => {
-  const { token } = payload;
-  return {
-    ...global,
-    push: {
-      deviceToken: token,
-      subscribedAt: Date.now(),
-    },
-  };
-});
-
-addActionHandler('deleteDeviceToken', (global): ActionReturnType => {
-  return {
-    ...global,
-    push: undefined,
-  };
-});
-
 addActionHandler('signOutAllAccounts', async (): Promise<void> => {
   try {
-    await Promise.race([unsubscribe(), pause(API_DESTROY_TIMEOUT_MS)]);
+    await Promise.race([unregisterPushAccount(true), pause(API_DESTROY_TIMEOUT_MS)]);
     await Promise.race([callApi('destroy'), pause(API_DESTROY_TIMEOUT_MS)]);
   } catch (err) {
     // Do nothing
@@ -377,6 +367,7 @@ addActionHandler('signOutAllAccounts', async (): Promise<void> => {
   try {
     localStorage.clear();
     await MAIN_IDB_STORE.clear();
+    await clearPlaintextStoryRecords();
     if ('caches' in window) {
       const cacheKeys = await caches.keys();
       await Promise.all(cacheKeys.map((key) => caches.delete(key)));

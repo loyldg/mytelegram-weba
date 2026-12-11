@@ -9,21 +9,19 @@ import type { IRadioOption } from '../../ui/RadioGroup';
 import { SettingsScreens } from '../../../types';
 
 import { selectSharedSettings } from '../../../global/selectors/sharedState';
-import {
-  IS_ANDROID, IS_IOS, IS_MAC_OS,
-} from '../../../util/browser/windowEnvironment';
+import { IS_IOS } from '../../../util/browser/windowEnvironment';
 import { getSystemTheme } from '../../../util/systemTheme';
 
-import useAppLayout from '../../../hooks/useAppLayout';
 import useHistoryBack from '../../../hooks/useHistoryBack';
 import useLang from '../../../hooks/useLang';
 import useLastCallback from '../../../hooks/useLastCallback';
 
 import Island, { IslandTitle } from '../../gili/layout/Island';
+import Row, { RowDividerInset, RowIcon } from '../../gili/layout/Row';
 import Checkbox from '../../ui/Checkbox';
-import ListItem from '../../ui/ListItem';
 import RadioGroup from '../../ui/RadioGroup';
 import RangeSlider from '../../ui/RangeSlider';
+import ChatThemesPicker from './ChatThemesPicker';
 
 type OwnProps = {
   isActive?: boolean;
@@ -33,7 +31,6 @@ type OwnProps = {
 type StateProps =
   Pick<SharedSettings, (
     'messageTextSize' |
-    'messageSendKeyCombo' |
     'shouldReplaceTextShortcuts' |
     'timeFormat' |
     'theme' |
@@ -43,7 +40,6 @@ type StateProps =
 const SettingsGeneral = ({
   isActive,
   messageTextSize,
-  messageSendKeyCombo,
   shouldReplaceTextShortcuts,
   timeFormat,
   theme,
@@ -56,9 +52,6 @@ const SettingsGeneral = ({
 
   const lang = useLang();
 
-  const { isMobile } = useAppLayout();
-  const isMobileDevice = isMobile && (IS_IOS || IS_ANDROID);
-
   const timeFormatOptions: IRadioOption[] = [{
     label: lang('SettingsTimeFormat12'),
     value: '12h',
@@ -68,24 +61,15 @@ const SettingsGeneral = ({
   }];
 
   const appearanceThemeOptions: IRadioOption[] = [{
+    label: lang('EmptyChatAppearanceSystem'),
+    value: 'auto',
+  }, {
     label: lang('EmptyChatAppearanceLight'),
     value: 'light',
   }, {
     label: lang('EmptyChatAppearanceDark'),
     value: 'dark',
-  }, {
-    label: lang('EmptyChatAppearanceSystem'),
-    value: 'auto',
   }];
-
-  const keyboardSendOptions = !isMobileDevice ? [
-    { value: 'enter', label: lang('SettingsSendEnter'), subLabel: lang('SettingsSendEnterDescription') },
-    {
-      value: 'ctrl-enter',
-      label: lang(IS_MAC_OS || IS_IOS ? 'SettingsSendCmdenter' : 'SettingsSendCtrlenter'),
-      subLabel: lang('SettingsSendPlusEnterDescription'),
-    },
-  ] : undefined;
 
   const handleMessageTextSizeChange = useCallback((newSize: number) => {
     document.documentElement.style.setProperty(
@@ -110,10 +94,6 @@ const SettingsGeneral = ({
     setSharedSettingOption({ wasTimeFormatSetManually: true });
   }, []);
 
-  const handleMessageSendComboChange = useCallback((newCombo: string) => {
-    setSharedSettingOption({ messageSendKeyCombo: newCombo as SharedSettings['messageSendKeyCombo'] });
-  }, []);
-
   const handleTextShortcutReplacementChange = useLastCallback((shouldReplace: boolean) => {
     setSharedSettingOption({ shouldReplaceTextShortcuts: shouldReplace });
   });
@@ -132,20 +112,20 @@ const SettingsGeneral = ({
           min={12}
           max={20}
           value={messageTextSize}
+          testId="text-size-slider"
           onChange={handleMessageTextSizeChange}
         />
-        <ListItem
-          icon="appearance-filled"
-          iconBg="orange"
-          narrow
+        <Row
+          before={<RowIcon name="appearance-filled" color="orange" />}
+          title={lang('ChatBackground')}
+          dividerInset={RowDividerInset.IconCompact}
           onClick={() => openSettingsScreen({ screen: SettingsScreens.GeneralChatBackground })}
-        >
-          {lang('ChatBackground')}
-        </ListItem>
+        />
       </Island>
 
-      <IslandTitle dir={lang.isRtl ? 'rtl' : undefined}>{lang('Theme')}</IslandTitle>
+      <IslandTitle dir={lang.isRtl ? 'rtl' : undefined}>{lang('ColorTheme')}</IslandTitle>
       <Island>
+        <ChatThemesPicker />
         <RadioGroup
           name="theme"
           options={appearanceThemeOptions}
@@ -166,14 +146,6 @@ const SettingsGeneral = ({
 
       <IslandTitle dir={lang.isRtl ? 'rtl' : undefined}>{lang('SettingsKeyboard')}</IslandTitle>
       <Island>
-        {keyboardSendOptions && (
-          <RadioGroup
-            name="keyboard-send-settings"
-            options={keyboardSendOptions}
-            onChange={handleMessageSendComboChange}
-            selected={messageSendKeyCombo}
-          />
-        )}
         <Checkbox
           label={lang('SettingsAutomaticTextReplacements')}
           subLabel={lang('SettingsAutomaticTextReplacementsInfo')}
@@ -190,14 +162,12 @@ export default memo(withGlobal<OwnProps>(
     const {
       theme,
       shouldUseSystemTheme,
-      messageSendKeyCombo,
       shouldReplaceTextShortcuts,
       messageTextSize,
       timeFormat,
     } = selectSharedSettings(global);
 
     return {
-      messageSendKeyCombo,
       shouldReplaceTextShortcuts,
       messageTextSize,
       timeFormat,

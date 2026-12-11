@@ -1,17 +1,20 @@
 import type { ApiInputMessageReplyInfo } from '../api/types';
+import type { ThreadId } from './index';
 
 export type WebApp = {
   url: string;
   requestUrl?: string;
   botId: string;
   appName?: string;
+  appShortName?: string;
+  startParam?: string;
   buttonText: string;
   peerId?: string;
+  threadId?: ThreadId;
   queryId?: string;
   isSameOrigin?: true;
   isJoinChat?: boolean;
   isJoinChatBroadcast?: boolean;
-  slug?: string;
   replyInfo?: ApiInputMessageReplyInfo;
   canSendMessages?: boolean;
   isRemoveModalOpen?: boolean;
@@ -24,6 +27,12 @@ export type WebApp = {
   plannedEvents?: WebAppOutboundEvent[];
   sendEvent?: (event: WebAppOutboundEvent) => void;
   reloadFrame?: (url: string) => void;
+};
+
+export type WebAppMediaKind = 'camera' | 'microphone';
+export type WebAppMediaAccessStatus = 'not_requested' | 'granted' | 'denied' | 'unavailable';
+export type WebAppMediaAccessState = Record<WebAppMediaKind, WebAppMediaAccessStatus> & {
+  reload_required: boolean;
 };
 
 export type PopupOptions = {
@@ -72,6 +81,7 @@ interface WebAppInboundEventMap {
   web_app_setup_settings_button: { is_visible: boolean };
   web_app_open_link: { url: string; try_instant_view?: boolean };
   web_app_open_tg_link: { path_full: string; force_request?: boolean };
+  web_app_share_to_story: { media_url: string; text?: string; widget_link?: { url: string; name?: string } };
   web_app_open_invoice: { slug: string };
   web_app_trigger_haptic_feedback: {
     type: 'impact' | 'notification' | 'selection_change';
@@ -137,6 +147,7 @@ interface WebAppInboundEventMap {
     refresh_rate?: number;
     need_absolute?: boolean;
   };
+  web_app_request_media_access: Partial<Record<WebAppMediaKind, boolean>>;
 
   // No payload
   web_app_request_viewport: null;
@@ -154,6 +165,8 @@ interface WebAppInboundEventMap {
   web_app_check_location: null;
   web_app_request_location: null;
   web_app_open_location_settings: null;
+  web_app_check_media_access: null;
+  web_app_open_media_access_settings: null;
   web_app_request_fullscreen: null;
   web_app_exit_fullscreen: null;
   web_app_request_safe_area: null;
@@ -258,6 +271,9 @@ interface WebAppOutboundEventMap {
       course_accuracy: number | null;
       speed_accuracy: number | null;
     };
+  media_access_checked: WebAppMediaAccessState & { supported: true };
+  media_access_requested: WebAppMediaAccessState;
+  media_access_changed: WebAppMediaAccessState;
   emoji_status_access_requested: {
     status: 'allowed' | 'cancelled';
   };

@@ -52,7 +52,7 @@ export class RichEditorTooltipsController {
 
   private mountGeneration = 0;
 
-  private releaseKeyboardListener: NoneToVoidFunction;
+  private releaseKeyboardListener?: NoneToVoidFunction;
 
   private resizeObserver: ResizeObserver;
 
@@ -80,10 +80,6 @@ export class RichEditorTooltipsController {
     window.addEventListener('resize', this.handleFormatterViewportChange);
     document.addEventListener('scroll', this.handleFormatterViewportChange, true);
     document.addEventListener('pointerdown', this.handleDocumentPointerDown, true);
-    this.releaseKeyboardListener = captureKeyboardListeners({
-      onEnter: this.handleEnter,
-      onEsc: this.handleEscape,
-    });
     this.resizeObserver = new ResizeObserver(this.handleTooltipResize);
     this.resizeObserver.observe(this.renderer.element);
     this.hideHost();
@@ -200,16 +196,17 @@ export class RichEditorTooltipsController {
     }
 
     const canSelect = event.key === 'Enter' || (event.key === 'Tab' && surface === 'mention');
-    if (!canSelect || isPointerDriven || this.selectedIndex < 0) {
+    if (!canSelect || isPointerDriven || !items.length) {
       return false;
     }
 
+    // Enter must not send the message while a menu is open, even with nothing selected
+    event.preventDefault();
     const item = items[this.selectedIndex];
     if (!item) {
-      return false;
+      return true;
     }
 
-    event.preventDefault();
     requestMutation(() => {
       if (!this.isDestroyed && !this.editor.isDestroyed && surface === this.getElectedSurface()) {
         this.selectItem(surface, item);
@@ -266,7 +263,8 @@ export class RichEditorTooltipsController {
     window.removeEventListener('resize', this.handleFormatterViewportChange);
     document.removeEventListener('scroll', this.handleFormatterViewportChange, true);
     document.removeEventListener('pointerdown', this.handleDocumentPointerDown, true);
-    this.releaseKeyboardListener();
+    this.releaseKeyboardListener?.();
+    this.releaseKeyboardListener = undefined;
     this.resizeObserver.disconnect();
     this.fadeTimeouts.forEach((timeout) => window.clearTimeout(timeout));
     this.fadeTimeouts.clear();
@@ -279,11 +277,15 @@ export class RichEditorTooltipsController {
       return;
     }
 
+    this.syncKeyboardListener();
+
     const surface = this.getElectedSurface();
     const itemCount = surface ? this.getKeyboardItems(surface).length : 0;
+    const hasDefaultSelection = surface !== 'emoji' && !this.getInlineBot()?.isGallery;
     if (this.mountedSurface !== surface) {
-      this.selectedIndex = surface === 'emoji' || this.getInlineBot()?.isGallery ? -1 : 0;
-    } else if (this.selectedIndex >= itemCount) {
+      this.selectedIndex = hasDefaultSelection ? 0 : -1;
+    } else if (this.selectedIndex >= itemCount || (hasDefaultSelection && this.selectedIndex < 0)) {
+      // Items can arrive after the surface opened empty, e.g. from a remote member search
       this.selectedIndex = itemCount ? 0 : -1;
     }
 
@@ -313,6 +315,20 @@ export class RichEditorTooltipsController {
         this.renderer.element.style.visibility = 'hidden';
       }
     });
+  }
+
+  private syncKeyboardListener() {
+    const hasActiveTooltip = this.hasActiveTooltip();
+    if (hasActiveTooltip && !this.releaseKeyboardListener) {
+      // Capture on open so Esc closes the tooltip before panels opened earlier, such as a reply
+      this.releaseKeyboardListener = captureKeyboardListeners({
+        onEnter: this.handleEnter,
+        onEsc: this.handleEscape,
+      });
+    } else if (!hasActiveTooltip && this.releaseKeyboardListener) {
+      this.releaseKeyboardListener();
+      this.releaseKeyboardListener = undefined;
+    }
   }
 
   private buildRendererProps(): RichEditorTooltipContainerProps {
